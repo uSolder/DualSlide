@@ -1,8 +1,8 @@
-"""Package a font, sound, sample or data file as a DualSlide asset (.dsa).
+"""Package a font, sound, sample, sprite or data file as a DualSlide asset (.dsa).
 
-The layout is defined in firmware/games/asset_file.h; this script writes
-format 1.0. Fonts need Pillow (pip install pillow); everything else needs only
-the Python standard library.
+The layout is in docs/file-formats.md; dsformat.py writes it. Fonts and
+sprites need Pillow (pip install pillow); everything else needs only the
+Python standard library.
 
     python make_dsa.py font --font PixelFont.ttf --size 16 ^
         --out pixel16.dsa --id dualslide.fonts.pixel-16 --name "Pixel 16" --version 1.0.0
@@ -10,8 +10,11 @@ the Python standard library.
     python make_dsa.py sound --json jump.json ^
         --out jump.dsa --id mygame.sounds.jump --name Jump --version 1.0.0
 
-    python make_dsa.py sample --wav roar.wav ^
+    python make_dsa.py sample --wav roar.wav --adpcm --rate 12000 ^
         --out roar.dsa --id mygame.samples.roar --name Roar --version 1.0.0
+
+    python make_dsa.py sprite --png ship.png --frame-width 16 --frame-height 16 --colours standard ^
+        --out ship.dsa --id mygame.sprites.ship --name Ship --version 1.0.0
 
     python make_dsa.py data --file level1.bin ^
         --out level1.dsa --id mygame.levels.one --name "Level 1" --version 1.0.0
@@ -30,7 +33,30 @@ which the firmware reads as its usual default:
         ]
     }
 
-Samples are converted to mono 16-bit at the firmware's mixer rate.
+Samples are converted to mono at --rate: 24000 Hz (the mixer's own rate, the
+default), 12000 or 8000 Hz (half or a third the size; the mixer fills in
+between samples, docs/file-formats.md section 6.4). --adpcm stores them as IMA
+ADPCM, about a quarter of the size of 16-bit samples.
+
+Sprites are small details: a ship, a coin, an icon. DualSlide games draw
+their scenes with code, so a sprite is at most 128 x 128 pixels a frame, with
+at most 32 colours, and 20 KB of pixels in all (8 frames of 64 x 64 at 32
+colours). The PNG holds the frames side
+by side, left to right then top to bottom, each --frame-width x
+--frame-height (by default the whole PNG is one frame).
+
+    --colours standard   the firmware's 18 standard colours (render.h). Needed
+                         for a sprite several games share; each game shows it
+                         in the nearest colours of its own palette. Each pixel
+                         of the PNG must be one of the 18 colours exactly.
+    --colours game       the game's own palette. A PNG with a palette (mode P)
+                         keeps its colour numbers; otherwise give --palette, a
+                         JSON list of "#RRGGBB" in the game's palette order,
+                         and each pixel must be one of them exactly.
+
+Pixels with alpha below 128 are see-through. Each colour, and see-through,
+takes a slot. A sprite is stored at the fewest bits a pixel its slots need: 2
+bits for up to 4 slots, 4 for up to 16, 5 for up to 32.
 """
 
 import argparse
@@ -42,6 +68,8 @@ import sys
 import wave
 import zlib
 from pathlib import Path
+
+import dsformat as ds
 
 # --------------------------------------------------------------------------
 # asset_file.h
@@ -70,8 +98,8 @@ NAME_SIZE = 32
 AUTHOR_SIZE = 32
 DESCRIPTION_SIZE = 128
 
-# firmware_version.h when assets arrived; an asset needs no newer firmware than this.
-MINIMUM_FIRMWARE = "1.1.0"
+# The first firmware with format 2 games, IMG, ADPCM and the lower sample rates.
+MINIMUM_FIRMWARE = "1.2.0"
 
 MIXER_SAMPLE_RATE_HZ = 24000            # mixer.h
 SOUND_MAX_LAYERS = 32                   # sound.h
@@ -246,21 +274,112 @@ def build_sample(args):
     if not mono:
         fail("the WAV file holds no sound")
 
-    # Linear interpolation to the mixer's rate.
-    count = max(1, round(len(mono) * MIXER_SAMPLE_RATE_HZ / rate))
-    samples = array.array("h")
+    # Below the target rate, a moving average over each output sample's span first, so high notes
+    # that the lower rate cannot hold are softened rather than folded back as noise.
+    target = args.rate
+    if rate > target:
+        span = rate / target
+        sums = [0.0]
+        for value in mono:
+            sums.append(sums[-1] + value)
+        mono = [(sums[min(len(mono), int(index + span))] - sums[int(index)]) / max(1, min(len(mono), int(index + span)) - int(index))
+                for index in range(len(mono))]
+
+    # Linear interpolation to the target rate.
+    count = max(1, round(len(mono) * target / rate))
+    samples = []
     for index in range(count):
-        position = index * rate / MIXER_SAMPLE_RATE_HZ
+        position = index * rate / target
         left = min(int(position), len(mono) - 1)
         right = min(left + 1, len(mono) - 1)
         value = mono[left] + (mono[right] - mono[left]) * (position - left)
         samples.append(max(-32768, min(32767, round(value * args.gain))))
 
-    if sys.byteorder == "big":
-        samples.byteswap()
+    return TYPE_SAMPLE, ds.build_sample(samples, ds.IMA_ADPCM if args.adpcm else ds.PCM16, target)
 
-    header = struct.pack(SAMPLE_FORMAT, MIXER_SAMPLE_RATE_HZ, len(samples), struct.calcsize(SAMPLE_FORMAT), 0)
-    return TYPE_SAMPLE, header + samples.tobytes()
+
+def build_sprite(args):
+    try:
+        from PIL import Image
+    except ImportError:
+        fail("sprites need Pillow (pip install pillow)")
+
+    picture = Image.open(args.png)
+    sheet_width, sheet_height = picture.size
+    width = args.frame_width or sheet_width
+    height = args.frame_height or sheet_height
+    if not (1 <= width <= ds.SPRITE_MAX_SIDE and 1 <= height <= ds.SPRITE_MAX_SIDE):
+        fail(f"a sprite frame is 1 to {ds.SPRITE_MAX_SIDE} pixels on each side, not {width} x {height}")
+    if sheet_width % width or sheet_height % height:
+        fail(f"the PNG ({sheet_width} x {sheet_height}) is not a whole number of {width} x {height} frames")
+
+    standard = args.colours == "standard"
+    rgba = list(picture.convert("RGBA").getdata())
+    if picture.mode == "P" and not standard and args.palette is None:
+        numbers_of = list(picture.getdata())
+        number = lambda index: numbers_of[index]
+    else:
+        if standard:
+            palette = ds.STANDARD_PALETTE
+        elif args.palette is not None:
+            with open(args.palette, encoding="utf-8") as file:
+                entries = json.load(file)
+            if not isinstance(entries, list) or not 1 <= len(entries) <= 128:
+                fail("--palette must be a JSON list of 1 to 128 colours")
+            palette = []
+            for entry in entries:
+                if not isinstance(entry, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", entry):
+                    fail(f"--palette: '{entry}' is not a colour like #1E88E5")
+                palette.append(int(entry[1:], 16))
+        else:
+            fail("--colours game needs a PNG with a palette, or --palette")
+        lookup = {}
+        for index, colour in enumerate(palette):
+            lookup.setdefault(colour, index)
+
+        def number(index):
+            red, green, blue, _ = rgba[index]
+            colour = (red << 16) | (green << 8) | blue
+            if colour not in lookup:
+                fail(f"the pixel at {index % sheet_width}, {index // sheet_width} is #{colour:06X}, which is not in the "
+                     f"{'standard' if standard else 'game'} palette")
+            return lookup[colour]
+
+    # Slots: see-through first, if any, then the colours in the order they appear.
+    see_through = any(alpha < 128 for *_, alpha in rgba)
+    table = [0] if see_through else []
+    slot_of = {}
+    frames = []
+    for top in range(0, sheet_height, height):
+        for left in range(0, sheet_width, width):
+            frame = []
+            for y in range(top, top + height):
+                for x in range(left, left + width):
+                    index = y * sheet_width + x
+                    if rgba[index][3] < 128:
+                        frame.append(0)
+                        continue
+                    colour = number(index)
+                    if colour not in slot_of:
+                        slot_of[colour] = len(table)
+                        table.append(colour)
+                    frame.append(slot_of[colour])
+            frames.append(frame)
+
+    if len(table) > 32:
+        fail(f"the sprite uses {len(table) - see_through} colours{' and see-through' if see_through else ''}; at most 32 slots fit")
+    if len(frames) > ds.SPRITE_MAX_FRAMES:
+        fail(f"a sprite has at most {ds.SPRITE_MAX_FRAMES} frames, not {len(frames)}")
+    bits = ds.sprite_bits(len(table))
+    size = len(frames) * height * ds.sprite_row_bytes(width, bits)
+    if size > ds.SPRITE_MAX_PIXEL_BYTES:
+        fail(f"the frames take {size} bytes; a sprite holds at most {ds.SPRITE_MAX_PIXEL_BYTES}")
+
+    data = ds.build_sprite(width, height, frames, table,
+                           ds.SPRITE_STANDARD_COLOURS if standard else ds.SPRITE_GAME_PALETTE,
+                           transparent=0 if see_through else None, bits=bits)
+    print(f"{len(frames)} frame(s) of {width} x {height}, {len(table)} slots, {bits} bits a pixel")
+    return ds.TYPE_SPRITE, data
 
 
 def build_data(args):
@@ -276,40 +395,30 @@ def build_asset_file(args, asset_type, data):
     if not re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)+", args.id):
         fail(f"identifier '{args.id}' must be lower case words joined by dots or dashes, such as dualslide.fonts.pixel-16")
 
-    version = parse_version(args.version, "--version")
-    minimum_firmware = parse_version(args.minimum_firmware, "--minimum-firmware")
+    parse_version(args.version, "--version")
+    parse_version(args.minimum_firmware, "--minimum-firmware")
+    for text, size, what in ((args.id, IDENTIFIER_SIZE, "--id"), (args.name, NAME_SIZE, "--name"),
+                             (args.author, AUTHOR_SIZE, "--author"), (args.description, DESCRIPTION_SIZE, "--description")):
+        text_field(text, size, what)
 
-    info = (text_field(args.id, IDENTIFIER_SIZE, "--id")
-            + text_field(args.name, NAME_SIZE, "--name")
-            + text_field(args.author, AUTHOR_SIZE, "--author")
-            + text_field(args.description, DESCRIPTION_SIZE, "--description"))
-
-    header_size = struct.calcsize(HEADER_FORMAT)
-    info_offset = header_size
-    data_offset = align(info_offset + len(info), DATA_ALIGNMENT)
-    file_size = data_offset + len(data)
-
-    body = bytearray(file_size)
-    body[info_offset:info_offset + len(info)] = info
-    body[data_offset:] = data
-
-    def header(crc):
-        return struct.pack(HEADER_FORMAT, SIGNATURE, FORMAT_MAJOR, FORMAT_MINOR, header_size, file_size, crc,
-                           asset_type, TYPE_VERSION, 0, *version, 0, *minimum_firmware, 0,
-                           info_offset, data_offset, len(data), 0, 0, 0)
-
-    body[0:header_size] = header(0)
-    crc = zlib.crc32(bytes(body[24:])) & 0xFFFFFFFF
-    body[0:header_size] = header(crc)
+    body = ds.build_asset(asset_type, data, args.id, args.name, args.version, args.minimum_firmware,
+                          args.author, args.description)
+    asset = ds.read_asset(body)
 
     with open(args.out, "wb") as file:
         file.write(body)
 
     print(f"{args.out}: {args.name} {args.version}, {args.command}, {len(data)} bytes of data")
+    if ds.streams_from_drive(asset):
+        print(f"  over {ds.STREAM_THRESHOLD_BYTES} bytes of ADPCM: it plays from the drive and needs no asset memory "
+              f"(one of a game's {ds.MAX_STREAMED_SAMPLES} long samples)")
+    if ds.font_streams_from_drive(asset):
+        print(f"  over {ds.FONT_STREAM_THRESHOLD_BYTES} bytes: it is drawn from the drive and needs only "
+              f"{ds.streamed_font_size(asset)} bytes of asset memory for its tables (one of a game's {ds.MAX_STREAMED_FONTS} large fonts)")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Package a font, sound, sample or data file as a DualSlide asset (.dsa).")
+    parser = argparse.ArgumentParser(description="Package a font, sound, sample, sprite or data file as a DualSlide asset (.dsa).")
     commands = parser.add_subparsers(dest="command", required=True)
 
     font = commands.add_parser("font", help="a bitmap font, rendered from a TTF or OTF file")
@@ -326,11 +435,22 @@ def main():
     sample = commands.add_parser("sample", help="a recorded sound, from a PCM WAV file")
     sample.add_argument("--wav", required=True, help="8-bit or 16-bit PCM WAV file, any rate, mono or stereo")
     sample.add_argument("--gain", type=float, default=1.0, help="volume multiplier (default 1.0)")
+    sample.add_argument("--rate", type=int, choices=ds.SAMPLE_RATES, default=MIXER_SAMPLE_RATE_HZ,
+                        help="rate to store it at: 24000 (default), 12000 or 8000 Hz")
+    sample.add_argument("--adpcm", action="store_true", help="store as IMA ADPCM, about a quarter of the size")
+
+    sprite = commands.add_parser("sprite", help="a small picture for details, from a PNG file; can hold several frames")
+    sprite.add_argument("--png", required=True, help="PNG file, frames side by side")
+    sprite.add_argument("--frame-width", type=int, help="width of a frame (default: the whole PNG)")
+    sprite.add_argument("--frame-height", type=int, help="height of a frame (default: the whole PNG)")
+    sprite.add_argument("--colours", choices=("standard", "game"), required=True,
+                        help="standard: the firmware's 18 colours, for shared sprites; game: the game's own palette")
+    sprite.add_argument("--palette", help="for --colours game: JSON list of \"#RRGGBB\" in the game's palette order")
 
     data = commands.add_parser("data", help="any file, for the game to read")
     data.add_argument("--file", required=True, help="the file")
 
-    for command in (font, sound, sample, data):
+    for command in (font, sound, sample, sprite, data):
         command.add_argument("--out", required=True, help="asset file to write, such as pixel16.dsa")
         command.add_argument("--id", required=True, help="unique, permanent identifier, such as dualslide.fonts.pixel-16")
         command.add_argument("--name", required=True, help="a name people can read")
@@ -341,7 +461,7 @@ def main():
                              help=f"first firmware that can use it (default {MINIMUM_FIRMWARE})")
 
     args = parser.parse_args()
-    builders = {"font": build_font, "sound": build_sound, "sample": build_sample, "data": build_data}
+    builders = {"font": build_font, "sound": build_sound, "sample": build_sample, "sprite": build_sprite, "data": build_data}
     asset_type, payload = builders[args.command](args)
     build_asset_file(args, asset_type, payload)
 

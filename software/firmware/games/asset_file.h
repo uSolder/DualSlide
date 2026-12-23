@@ -1,12 +1,15 @@
 /**
  * @file asset_file.h
- * @brief DualSlide asset files (.dsa): fonts, sounds, samples and data that
- *        games share.
+ * @brief DualSlide asset files (.dsa): fonts, sounds, samples, images and
+ *        data for games.
  *
- * An asset is built once and used by any number of games. Players install it
- * by copying it into the ASSETS folder of the DualSlide drive. A game names
- * the assets it needs (game_file.h, the DEPS chunk); the firmware checks
- * they are installed before the game is offered, and loads them with it.
+ * A shared asset is built once and used by any number of games. It lives in
+ * the ASSETS folder of the DualSlide drive, where the firmware installs it
+ * from the bundle of a game that carries it (bundle_install.h), or where a
+ * player copies it. A game names the shared assets it needs (game_file.h,
+ * the DEPS chunk) and may carry private assets of its own (the ASET chunk);
+ * the firmware checks they are all usable before the game is offered, and
+ * loads them with it. docs/file-formats.md describes every layout.
  *
  * LAYOUT
  *
@@ -28,9 +31,14 @@
  *         12 bytes each), the optional codepoint table and the bitmap.
  *   SND   AssetFile_SoundTypeDef, then its layers, each a Sound_LayerTypeDef
  *         (sound.h, 108 bytes) whose Patch is 0. Played with Sound_Play().
- *   PCM   AssetFile_SampleTypeDef, then mono 16-bit samples at
- *         MIXER_SAMPLE_RATE_HZ. Played on a mixer channel (mixer.h).
- *   DATA  Any bytes, for the game to read: levels, maps, text, pictures.
+ *   PCM   AssetFile_SampleTypeDef, then mono samples at 24000 Hz, 16-bit;
+ *         from type version 2 also at 12000 or 8000 Hz, and IMA ADPCM
+ *         (adpcm.h). Played on a mixer channel (mixer.h).
+ *   DATA  Any bytes, for the game to read: levels, maps, text.
+ *   SPR   A 16-byte header, a colour table of 4, 16 or 32 entries, then the
+ *         pixels: 2, 4 or 5 bits a pixel (AssetFile_ReadSpriteHeader()),
+ *         frame after frame. A small picture for details, kept packed;
+ *         drawn with Render_DrawSprite().
  *
  * VERSIONS
  *
@@ -91,12 +99,25 @@ extern "C" {
 #define ASSET_FILE_TYPE_SOUND               (0x20444E53UL) /* "SND " */
 #define ASSET_FILE_TYPE_SAMPLE              (0x204D4350UL) /* "PCM " */
 #define ASSET_FILE_TYPE_DATA                (0x41544144UL) /* "DATA" */
+#define ASSET_FILE_TYPE_SPRITE              (0x20525053UL) /* "SPR " */
 
 /** Newest layout of each type's data this firmware reads. */
 #define ASSET_FILE_FONT_VERSION             (1U)
 #define ASSET_FILE_SOUND_VERSION            (1U)
-#define ASSET_FILE_SAMPLE_VERSION           (1U)
+#define ASSET_FILE_SAMPLE_VERSION           (2U)  /* 1 is read too */
 #define ASSET_FILE_DATA_VERSION             (1U)
+#define ASSET_FILE_SPRITE_VERSION           (1U)
+
+/** Sprite limits. */
+#define ASSET_FILE_SPRITE_MAX_SIDE          (128U)
+#define ASSET_FILE_SPRITE_MAX_FRAMES        (64U)
+#define ASSET_FILE_SPRITE_MAX_PIXEL_BYTES   (20480U)
+#define ASSET_FILE_SPRITE_MAX_SLOTS         (32U)   /* At 5 bits a pixel */
+#define ASSET_FILE_SPRITE_HEADER_SIZE       (16U)   /* Before the table, which has 1 << BitsPerPixel entries */
+
+/** AssetFile_SpriteTypeDef.Colours. */
+#define ASSET_FILE_SPRITE_GAME_PALETTE      (0U)    /* Table holds the game's palette numbers */
+#define ASSET_FILE_SPRITE_STANDARD_COLOURS  (1U)    /* Table holds standard colours, matched to the game's palette when loaded */
 
 /** Bytes from the start of a file that AssetFile_ReadSummary() needs. */
 #define ASSET_FILE_SUMMARY_BYTES            (512U)
@@ -176,11 +197,32 @@ typedef struct
  */
 typedef struct
 {
-    uint32_t SampleRate;                    /* MIXER_SAMPLE_RATE_HZ */
+    uint32_t SampleRate;                    /* MIXER_CLIP_RATE_*_HZ: 24000, or from type version 2 12000 or 8000 */
     uint32_t SampleCount;
-    uint32_t SamplesOffset;                 /* SampleCount int16_t samples, 2-byte aligned */
-    uint32_t Reserved;
+    uint32_t SamplesOffset;                 /* 2-byte aligned for 16-bit samples, 4-byte for ADPCM */
+    uint16_t Encoding;                      /* MIXER_ENCODING_*; type version 1 has 0 here */
+    uint16_t Reserved;
 } AssetFile_SampleTypeDef;
+
+/**
+ * @brief An SPR asset's header and colour table, as AssetFile_ReadSpriteHeader()
+ *        reads them (docs/file-formats.md, section 4). The first
+ *        ASSET_FILE_SPRITE_HEADER_SIZE bytes are as stored; the stored table
+ *        has only 1 << BitsPerPixel entries, and Table is 0 past them.
+ */
+typedef struct
+{
+    uint16_t Width;                         /* 1 to ASSET_FILE_SPRITE_MAX_SIDE */
+    uint16_t Height;                        /* 1 to ASSET_FILE_SPRITE_MAX_SIDE */
+    uint16_t FrameCount;                    /* 1 to ASSET_FILE_SPRITE_MAX_FRAMES */
+    uint8_t BitsPerPixel;                   /* 2, 4 or 5 */
+    uint8_t Colours;                        /* ASSET_FILE_SPRITE_* */
+    uint8_t TransparentSlot;                /* RENDER_SPRITE_NO_TRANSPARENT for none */
+    uint8_t Reserved8;
+    uint16_t Reserved16;
+    uint32_t PixelsOffset;                  /* ASSET_FILE_SPRITE_HEADER_SIZE + slots; the pixels end at the data's end */
+    uint8_t Table[ASSET_FILE_SPRITE_MAX_SLOTS];
+} AssetFile_SpriteTypeDef;
 
 /**
  * @brief Outcome of reading an asset file.
@@ -209,6 +251,7 @@ _Static_assert(offsetof(AssetFile_HeaderTypeDef, InfoOffset) == 48U, "Asset file
 _Static_assert(sizeof(AssetFile_FontTypeDef) == 28U, "Asset file layout changed");
 _Static_assert(sizeof(AssetFile_SoundTypeDef) == 32U, "Asset file layout changed");
 _Static_assert(sizeof(AssetFile_SampleTypeDef) == 16U, "Asset file layout changed");
+_Static_assert(offsetof(AssetFile_SpriteTypeDef, Table) == ASSET_FILE_SPRITE_HEADER_SIZE, "Asset file layout changed");
 
 /* -------------------------------------------------------------------------- */
 /* Functions                                                                  */
@@ -229,18 +272,45 @@ _Static_assert(sizeof(AssetFile_SampleTypeDef) == 16U, "Asset file layout change
 AssetFile_ResultTypeDef AssetFile_ReadSummary(const void *Data, uint32_t Size, AssetFile_SummaryTypeDef *Summary);
 
 /**
+ * @brief Check a FONT asset's header and glyph table when only its first
+ *        TablesSize bytes are at hand (a font whose bitmap stays on the drive):
+ *        the tables must lie in them and the bitmap after them, within
+ *        DataSize, and every glyph inside the bitmap.
+ */
+bool AssetFile_CheckFontTables(const uint8_t *Data, uint32_t TablesSize, uint32_t DataSize);
+
+/**
  * @brief Check an asset's data, once loaded, against its type's layout.
  *
  * Every offset, count and size must stay inside the data, so nothing using
  * the asset can read past it.
  *
  * @param Type        ASSET_FILE_TYPE_*.
+ * @param TypeVersion From the header; at most the version this firmware reads.
  * @param Data        The data, aligned to 4 bytes.
  * @param Size        DataSize.
  *
  * @return true when the data is usable.
  */
-bool AssetFile_CheckData(uint32_t Type, const void *Data, uint32_t Size);
+bool AssetFile_CheckData(uint32_t Type, uint16_t TypeVersion, const void *Data, uint32_t Size);
+
+/**
+ * @brief Read and check a sprite's header; the pixels then lie exactly
+ *        within the data, so nothing reading them can go past it.
+ *
+ * @param Data   The data.
+ * @param Size   DataSize.
+ * @param Sprite Receives the header.
+ *
+ * @return true when the sprite is usable.
+ */
+bool AssetFile_ReadSpriteHeader(const void *Data, uint32_t Size, AssetFile_SpriteTypeDef *Sprite);
+
+/**
+ * @brief Check a PCM asset's header against its DataSize, as AssetFile_CheckData()
+ *        does, but without its samples: for a sample streamed from the drive.
+ */
+bool AssetFile_CheckSampleHeader(uint16_t TypeVersion, const AssetFile_SampleTypeDef *Header, uint32_t Size);
 
 /**
  * @brief Return whether Version satisfies a request for Required: the same

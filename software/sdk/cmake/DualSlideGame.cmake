@@ -9,11 +9,16 @@
 #       DESCRIPTION "Classic bat and ball."
 #       SOURCES     src/pong.c src/pong_audio.c
 #       INCLUDES    inc
-#       ASSETS      dualslide.fonts.pixel-16@1.0.0:font)   # optional: assets it needs
+#       ASSETS      ${DUALSLIDE_SDK_DIR}/assets/SYSTEM-FONT-16.DSA   # optional: shared assets
+#       PRIVATE_ASSETS assets/court.dsa)                             # optional: its own assets
 #
-# Each ASSETS entry is IDENTIFIER@MAJOR.MINOR.PATCH:TYPE, TYPE being font,
-# sound, sample or data: the game runs only where that asset, in that major
-# version and at least that minor and patch, is in the ASSETS folder.
+# ASSETS are shared asset files (.dsa). The game names each in its DEPS chunk
+# and carries it in a bundle, which the DualSlide installs in its ASSETS
+# folder; the game then runs where that asset, in that major version and at
+# least that version, is installed. An entry of the form
+# IDENTIFIER@MAJOR.MINOR.PATCH:TYPE[=Name] names an asset without carrying it.
+# PRIVATE_ASSETS are asset files only this game uses, kept inside it.
+# docs/file-formats.md describes both.
 #
 # Produces <target>.dsg in the build folder. The game is compiled with the
 # firmware's compiler settings and its own copy of the C and maths libraries,
@@ -54,7 +59,7 @@ foreach(HEADER ${DUALSLIDE_SDK_HEADERS})
 endforeach()
 
 function(dualslide_add_game TARGET)
-    cmake_parse_arguments(GAME "" "APP;ID;NAME;VERSION;AUTHOR;DESCRIPTION" "SOURCES;INCLUDES;ASSETS" ${ARGN})
+    cmake_parse_arguments(GAME "" "APP;ID;NAME;VERSION;AUTHOR;DESCRIPTION" "SOURCES;INCLUDES;ASSETS;PRIVATE_ASSETS" ${ARGN})
 
     foreach(REQUIRED APP ID NAME VERSION SOURCES)
         if(NOT GAME_${REQUIRED})
@@ -74,7 +79,7 @@ function(dualslide_add_game TARGET)
         C_EXTENSIONS OFF
     )
 
-    # The SDK's own headers, including its fonts, then the game-facing firmware headers.
+    # The SDK's own headers, then the game-facing firmware headers.
     target_include_directories(${TARGET} PRIVATE
         ${GAME_INCLUDES}
         "${DUALSLIDE_SDK_DIR}/include"
@@ -118,9 +123,24 @@ function(dualslide_add_game TARGET)
     target_link_libraries(${TARGET} PRIVATE m c gcc)
 
     set(GAME_ASSET_ARGUMENTS "")
+    set(GAME_ASSET_FILES "")
     foreach(ASSET ${GAME_ASSETS})
-        list(APPEND GAME_ASSET_ARGUMENTS --asset "${ASSET}")
+        if(ASSET MATCHES "^[a-z0-9.-]+@[0-9]+\\.[0-9]+\\.[0-9]+:[a-z]+")
+            list(APPEND GAME_ASSET_ARGUMENTS --need "${ASSET}")
+        else()
+            get_filename_component(ASSET_PATH "${ASSET}" ABSOLUTE)
+            list(APPEND GAME_ASSET_ARGUMENTS --asset "${ASSET_PATH}")
+            list(APPEND GAME_ASSET_FILES "${ASSET_PATH}")
+        endif()
     endforeach()
+    foreach(ASSET ${GAME_PRIVATE_ASSETS})
+        get_filename_component(ASSET_PATH "${ASSET}" ABSOLUTE)
+        list(APPEND GAME_ASSET_ARGUMENTS --private-asset "${ASSET_PATH}")
+        list(APPEND GAME_ASSET_FILES "${ASSET_PATH}")
+    endforeach()
+
+    # Repackage when an asset file changes, not only when the code does.
+    set_property(TARGET ${TARGET} APPEND PROPERTY LINK_DEPENDS ${GAME_ASSET_FILES})
 
     add_custom_command(TARGET ${TARGET} POST_BUILD
         COMMAND "${Python3_EXECUTABLE}" "${DUALSLIDE_SDK_DIR}/tools/make_dsg.py"

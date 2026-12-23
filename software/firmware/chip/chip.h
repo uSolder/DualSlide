@@ -55,6 +55,16 @@ void Chip_GetUniqueId(uint32_t Id[CHIP_UNIQUE_ID_WORDS]);
  */
 uint32_t Chip_GetSerialNumber(void);
 
+/**
+ * @brief Restarts caused by faults since Chip_ClearFaultRestarts() (interrupts.c).
+ *        A fault restarts the chip unless a debugger is attached; the count
+ *        survives the restart, but not a power cut.
+ */
+uint32_t Chip_GetFaultRestarts(void);
+
+/** @brief Forget the fault restarts, once the firmware has run well for a while. */
+void Chip_ClearFaultRestarts(void);
+
 #ifdef __cplusplus
 }
 #endif

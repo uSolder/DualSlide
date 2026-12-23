@@ -21,7 +21,7 @@
 #include "launcher.h"
 #include "mixer.h"
 #include "music.h"
-#include "open_sans.h"
+#include "system_font.h"
 #include "sound.h"
 #include "usb_drive.h"
 #include "usb_stream.h"
@@ -142,7 +142,7 @@ static void AppManager_DrawName(const GameLibrary_GameTypeDef *Game, Render_Targ
 {
     Render_Box(Target, (int16_t)APP_MANAGER_SPLASH_SCREEN_X, (int16_t)APP_MANAGER_SPLASH_SCREEN_Y,
                APP_MANAGER_SPLASH_SCREEN_WIDTH, APP_MANAGER_SPLASH_SCREEN_HEIGHT, RENDER_DARK_GREY);
-    Render_DrawTextAligned(Target, &OpenSans36, Game->Summary.Info.Name,
+    Render_DrawTextAligned(Target, &SystemFont36, Game->Summary.Info.Name,
                            (int16_t)(APP_MANAGER_SPLASH_SCREEN_X + (APP_MANAGER_SPLASH_SCREEN_WIDTH / 2U)),
                            (int16_t)(APP_MANAGER_SPLASH_SCREEN_Y + (APP_MANAGER_SPLASH_SCREEN_HEIGHT / 2U) - 18U),
                            RENDER_ALIGN_CENTRE, RENDER_WHITE);
@@ -203,6 +203,7 @@ static void AppManager_RenderFrame(void (*Draw)(Render_TargetTypeDef *Target))
 static bool AppManager_StartLauncher(void)
 {
     AppManager_State = APP_MANAGER_STATE_LAUNCHER;
+    USBDrive_SetGameRunning(false);
 
     if((AppManager_LauncherInterface.Init == NULL) || !AppManager_LauncherInterface.Init())
     {
@@ -253,6 +254,7 @@ bool AppManager_StartApplication(uint16_t ApplicationIndex)
 
     AppManager_ActiveApplicationIndex = ApplicationIndex;
     AppManager_State = APP_MANAGER_STATE_APPLICATION;
+    USBDrive_SetGameRunning(true);
 
     return true;
 }
@@ -265,6 +267,7 @@ bool AppManager_Init(void)
     }
 
     AppManager_State = APP_MANAGER_STATE_LAUNCHER;
+    USBDrive_SetGameRunning(false);
     AppManager_ActiveApplicationIndex = 0U;
     AppManager_Paused = false;
     AppManager_UnloadGame();
@@ -455,6 +458,7 @@ void AppManager_OpenLauncher(void)
     USBStream_SetApplication(NULL);
 
     AppManager_State = APP_MANAGER_STATE_LAUNCHER;
+    USBDrive_SetGameRunning(false);
     AppManager_ActiveApplicationIndex = 0U;
     AppManager_ResetControls();
 
@@ -505,6 +509,7 @@ void AppManager_Shutdown(void)
     AppManager_UnloadGame();
 
     AppManager_State = APP_MANAGER_STATE_LAUNCHER;
+    USBDrive_SetGameRunning(false);
     AppManager_ActiveApplicationIndex = 0U;
     AppManager_Paused = false;
     AppManager_Initialized = false;

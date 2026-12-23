@@ -66,6 +66,13 @@ bool FirmwareUpdate_Finish(void);
  */
 bool FirmwareUpdate_TakeRestartRequest(void);
 
+/**
+ * @brief Ask for a restart with nothing to install, held back like one after
+ *        FINISH. Used to bring the drive back after the computer ejected it
+ *        (drive_update.h).
+ */
+void FirmwareUpdate_RequestRestart(void);
+
 #ifdef __cplusplus
 }
 #endif

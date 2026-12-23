@@ -1,18 +1,20 @@
 /**
  * @file assets.h
- * @brief Fonts, sounds, samples and data from asset files, for games.
+ * @brief Fonts, sounds, samples, images and data from asset files, for games.
  *
  * QUICK START
  *
- *   Assets are files of their own (.dsa), shared between games. Name the
- *   ones your game needs in dualslide_add_game():
+ *   Assets are files of their own (.dsa). List the ones your game uses in
+ *   dualslide_add_game():
  *
- *       ASSETS  dualslide.fonts.pixel-16@1.0.0:font
- *               mygame.sounds.jump@1.2.0:sound
+ *       ASSETS          sdk/assets/SYSTEM-FONT-20.DSA     # shared with other games
+ *       PRIVATE_ASSETS  assets/jump.dsa assets/title.dsa  # this game's own
  *
- *   The DualSlide offers the game only when every asset is in the ASSETS
- *   folder of its drive, and loads them with it. Fetch them by identifier,
- *   in Init or later (not in static initialisers):
+ *   Shared assets travel inside the game file and are installed in the
+ *   ASSETS folder of the DualSlide drive when the game is copied there;
+ *   private ones stay inside the game file. Either way the game is offered
+ *   only when every asset is usable, and they are loaded with it. Fetch them
+ *   by identifier, in Init or later (not in static initialisers):
  *
  *       static const Font *Pixel;
  *       static const Sound_TypeDef *Jump;
@@ -40,6 +42,7 @@
 
 #include "font.h"
 #include "mixer.h"
+#include "render.h"
 #include "sound.h"
 
 #include <stdint.h>
@@ -60,6 +63,14 @@ const Sound_TypeDef *Assets_GetSound(const char *Identifier);
 
 /**
  * @brief A sample asset (recorded sound), ready for Mixer_PlaySound().
+ *
+ * Its Encoding may be MIXER_ENCODING_IMA_ADPCM, which the mixer plays as it
+ * is; read Samples yourself only when Encoding is MIXER_ENCODING_PCM16.
+ * SampleRate is 24000, 12000 or 8000.
+ *
+ * A long ADPCM sample (more than 16,384 bytes of data; a game's first 16) is
+ * not loaded: it plays from the drive and its Samples is NULL. It uses no
+ * asset memory.
  */
 const Mixer_SoundTypeDef *Assets_GetSample(const char *Identifier);
 
@@ -72,6 +83,13 @@ const Mixer_SoundTypeDef *Assets_GetSample(const char *Identifier);
  * @return The bytes, aligned to 32, or NULL.
  */
 const void *Assets_GetData(const char *Identifier, uint32_t *Size);
+
+/**
+ * @brief A sprite asset, ready for Render_DrawSprite(): a small picture for
+ *        details, not for backgrounds. Its colours are the game's palette
+ *        numbers.
+ */
+const Render_SpriteTypeDef *Assets_GetSprite(const char *Identifier);
 
 #ifdef __cplusplus
 }

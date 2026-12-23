@@ -102,7 +102,9 @@ FlashController_ResultTypeDef FlashController_GetSectorInformation(const FlashCo
  * @param Data       Destination buffer.
  * @param Size       Number of bytes to read.
  *
- * @return FLASH_CONTROLLER_RESULT_OK on success.
+ * @return FLASH_CONTROLLER_RESULT_OK on success; FLASH_CONTROLLER_RESULT_IO_ERROR
+ *         when a word holds a double ECC error (a program or erase cut short),
+ *         which is reported instead of faulting.
  */
 FlashController_ResultTypeDef FlashController_Read(const FlashController_HandleTypeDef *Controller, uintptr_t Address, void *Data, size_t Size);
 
@@ -144,7 +146,8 @@ FlashController_ResultTypeDef FlashController_EraseSector(FlashController_Handle
  * @param Size       Number of bytes to verify.
  *
  * @return FLASH_CONTROLLER_RESULT_OK if every byte matches;
- *         FLASH_CONTROLLER_RESULT_VERIFY_ERROR otherwise.
+ *         FLASH_CONTROLLER_RESULT_VERIFY_ERROR otherwise;
+ *         FLASH_CONTROLLER_RESULT_IO_ERROR for a double ECC error, as for FlashController_Read().
  */
 FlashController_ResultTypeDef FlashController_Verify(const FlashController_HandleTypeDef *Controller,  uintptr_t Address, const void *Data, size_t Size);
 
@@ -160,6 +163,13 @@ FlashController_ResultTypeDef FlashController_Verify(const FlashController_Handl
  * @return true while an erase or program operation is active; otherwise false.
  */
 bool FlashController_IsBusy(const FlashController_HandleTypeDef *Controller);
+
+/**
+ * @brief Whether a read or verify corrected a single-bit ECC error since the
+ *        last call. The bytes were right, but the word is weakening: worth
+ *        writing elsewhere when it next changes.
+ */
+bool FlashController_TakeCorrectedError(void);
 
 #ifdef __cplusplus
 }

@@ -16,17 +16,44 @@
 extern "C" {
 #endif
 
+/** What USBDrive_Init() made of the drive. */
+typedef enum
+{
+    USB_DRIVE_STATE_READY = 0,              /* Shared, with its games */
+    USB_DRIVE_STATE_UNREADABLE,             /* Can't be read; not erased unless the person chooses (USBDrive_EraseUnreadable()) */
+    USB_DRIVE_STATE_LEFT_OUT,               /* Not read at all, after starts that kept failing */
+    USB_DRIVE_STATE_FAILED                  /* The Flash couldn't be set up, formatted or written */
+} USBDrive_StateTypeDef;
+
 /**
  * @brief Prepare the game disk and attach to the bus as a USB drive and stream.
+ *        USB always comes up; without a usable disk (or WithDisk false) the
+ *        computer sees a drive with no disk in it.
  *
- * @return true on success.
+ * @return true when the drive is shared.
  */
-bool USBDrive_Init(void);
+bool USBDrive_Init(bool WithDisk);
+
+/** @brief What USBDrive_Init() made of the drive. Unless READY, USB still works, with no disk in the drive. */
+USBDrive_StateTypeDef USBDrive_GetState(void);
+
+/**
+ * @brief Erase a drive that couldn't be read and start it again, empty, when
+ *        the person chooses to. Everything on it is lost.
+ * @return true when the drive is ready again.
+ */
+bool USBDrive_EraseUnreadable(void);
 
 /**
  * @brief Serve the host and write cached data to the disk. Call every frame.
  */
 void USBDrive_Process(void);
+
+/**
+ * @brief Say whether a game is running. Bundled assets are installed only
+ *        while none is (bundle_install.h).
+ */
+void USBDrive_SetGameRunning(bool Running);
 
 /**
  * @brief Report, once, that the host has finished changing the disk.

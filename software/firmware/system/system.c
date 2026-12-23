@@ -16,6 +16,7 @@
 #include "system.h"
 
 #include "app_manager.h"
+#include "asset_library.h"
 #include "audio.h"
 #include "board.h"
 #include "chip.h"
@@ -166,6 +167,29 @@ static void System_InitSettings(void)
 /* Public functions                                                           */
 /* -------------------------------------------------------------------------- */
 
+/*
+ * After this many fault restarts in a row (Chip_GetFaultRestarts()), start
+ * without reading the drive: whatever keeps failing may be on it, and USB,
+ * with firmware updates, still works without it.
+ */
+#define SYSTEM_FAULT_RESTARTS_BEFORE_NO_DRIVE   (3U)
+
+/* Running this long without a fault counts as running well. */
+#define SYSTEM_RUNNING_WELL_MILLISECONDS        (10000U)
+
+static bool System_IsDriveAllowed(void)
+{
+    return Chip_GetFaultRestarts() < SYSTEM_FAULT_RESTARTS_BEFORE_NO_DRIVE;
+}
+
+static void System_NoteRunningWell(uint64_t NowMilliseconds)
+{
+    if((NowMilliseconds >= SYSTEM_RUNNING_WELL_MILLISECONDS) && (Chip_GetFaultRestarts() != 0U))
+    {
+        Chip_ClearFaultRestarts();
+    }
+}
+
 int System_Run(void)
 {
     const Audio_ConfigTypeDef AudioConfig =
@@ -210,7 +234,7 @@ int System_Run(void)
      * manager lists the games on it. Without it the device still runs, with
      * no games, so a disk fault never stops the system starting.
      */
-    (void)USBDrive_Init();
+    (void)USBDrive_Init(System_IsDriveAllowed());
 
     if(!AppManager_Init())
     {
@@ -268,6 +292,11 @@ int System_Run(void)
         USBDrive_Process();
         USBStream_Process();
 
+        /* Long sounds keep playing, and what a computer wrote to streamed files is checked. */
+        AssetLibrary_Service();
+
+        System_NoteRunningWell(FrameStartTimeMilliseconds);
+
         /* A firmware update is downloaded and sealed: shut down cleanly, then restart to install it. */
         if(FirmwareUpdate_TakeRestartRequest() && System_IsExternalPowerPresent())
         {
@@ -295,7 +324,7 @@ void System_RunStandby(void)
 {
     bool TurnOn = false;
 
-    (void)USBDrive_Init();
+    (void)USBDrive_Init(System_IsDriveAllowed());
     USBStream_SetStandby(true);
 
     for(;;)
@@ -314,6 +343,7 @@ void System_RunStandby(void)
 
         USBDrive_Process();
         USBStream_Process();
+        System_NoteRunningWell(SystemTime_GetMilliseconds());
 
         if(FirmwareUpdate_TakeRestartRequest())
         {

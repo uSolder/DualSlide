@@ -65,16 +65,39 @@ extern "C" {
 /** Mixer channel number, 0 to MIXER_CHANNEL_COUNT - 1. */
 typedef uint8_t Mixer_ChannelTypeDef;
 
+/** Mixer_SoundTypeDef.Samples holds 16-bit samples. */
+#define MIXER_ENCODING_PCM16                (0U)
+
 /**
- * @brief Mono 16-bit PCM sound clip at MIXER_SAMPLE_RATE_HZ.
+ * Mixer_SoundTypeDef.Samples holds IMA ADPCM blocks (adpcm.h), not 16-bit
+ * samples; it must be 4-byte aligned. Sample assets can be stored this way.
+ */
+#define MIXER_ENCODING_IMA_ADPCM            (1U)
+
+/**
+ * The rates a clip can be recorded at. A clip below MIXER_SAMPLE_RATE_HZ
+ * plays each recorded sample for 2 or 3 of the mixer's samples, filling in
+ * between neighbours in a straight line (docs/file-formats.md, section 6.1).
+ * 0 in Mixer_SoundTypeDef.SampleRate means MIXER_SAMPLE_RATE_HZ.
+ */
+#define MIXER_CLIP_RATE_24000_HZ            (24000U)
+#define MIXER_CLIP_RATE_12000_HZ            (12000U)
+#define MIXER_CLIP_RATE_8000_HZ             (8000U)
+
+/**
+ * @brief Mono sound clip, recorded at 24000, 12000 or 8000 Hz.
  *
  * The sample data must remain valid while any mixer channel plays the clip,
- * which is normally achieved by storing it as a const array.
+ * which is normally achieved by storing it as a const array. A clip written
+ * in code can leave Encoding and SampleRate 0: 16-bit samples at
+ * MIXER_SAMPLE_RATE_HZ.
  */
 typedef struct
 {
-    const Audio_SampleTypeDef *Samples;
-    uint32_t SampleCount;
+    const Audio_SampleTypeDef *Samples;     /* NULL for a long sample that plays from the drive (Assets_GetSample) */
+    uint32_t SampleCount;                   /* Recorded samples, not the mixer's */
+    uint16_t Encoding;                      /* MIXER_ENCODING_* */
+    uint16_t SampleRate;                    /* MIXER_CLIP_RATE_*_HZ, or 0 for MIXER_SAMPLE_RATE_HZ */
 } Mixer_SoundTypeDef;
 
 /**
@@ -133,7 +156,13 @@ void Mixer_Init(void);
  * @param Sound   Clip to play. The structure itself is copied.
  * @param Loop    true to repeat the clip until stopped; false to play it once.
  *
- * @return true if the request was queued; otherwise false.
+ * A long sample from Assets_GetSample() (Samples NULL) plays from the drive,
+ * taking one of 8 streams (clip_stream.h). The stream it replaces is
+ * free again after the next audio buffer, so with every channel playing one,
+ * at most two can be started in the same frame.
+ *
+ * @return true if the request was queued; false when it was refused, also when
+ *         a streamed sample's file has changed or no stream is free.
  */
 bool Mixer_PlaySound(Mixer_ChannelTypeDef Channel, const Mixer_SoundTypeDef *Sound, bool Loop);
 

@@ -107,6 +107,11 @@ void Render_DrawImageRotated(Render_TargetTypeDef *Target, const Render_ImageTyp
     DualSlide_API->Render->DrawImageRotated(Target, Image, CentreX, CentreY, Angle);
 }
 
+void Render_DrawSprite(Render_TargetTypeDef *Target, const Render_SpriteTypeDef *Sprite, uint16_t Frame, int16_t X, int16_t Y, uint8_t Scale, uint8_t Flip)
+{
+    DualSlide_API->Render->DrawSprite(Target, Sprite, Frame, X, Y, Scale, Flip);
+}
+
 void Render_DrawText(Render_TargetTypeDef *Target, const Font *FontAsset, const char *Text, int16_t X, int16_t Y, Render_ColourIndexTypeDef Colour)
 {
     DualSlide_API->Render->DrawText(Target, FontAsset, Text, X, Y, Colour);
@@ -455,6 +460,11 @@ const Sound_TypeDef *Assets_GetSound(const char *Identifier)
 const Mixer_SoundTypeDef *Assets_GetSample(const char *Identifier)
 {
     return DualSlide_API->Assets->GetSample(Identifier);
+}
+
+const Render_SpriteTypeDef *Assets_GetSprite(const char *Identifier)
+{
+    return DualSlide_API->Assets->GetSprite(Identifier);
 }
 
 const void *Assets_GetData(const char *Identifier, uint32_t *Size)

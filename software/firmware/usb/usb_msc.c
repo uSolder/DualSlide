@@ -236,6 +236,7 @@ static const USBDevice_ConfigTypeDef USBMSC_Function =
 static const USBMSC_MediaTypeDef *USBMSC_Media;
 static bool USBMSC_Configured;
 static volatile bool USBMSC_Ejected;
+static bool USBMSC_NoMedium;                   /* Shared with no blocks: always reports no medium */
 
 static uint8_t USBMSC_ControlBuffer[1];
 static uint8_t USBMSC_CommandBuffer[USB_MSC_MAX_PACKET_SIZE] __attribute__((aligned(4)));
@@ -284,8 +285,8 @@ static bool USBMSC_SetConfiguration(void *Context, uint8_t ConfigurationValue)
         return false;
     }
 
-    /* A new configuration puts the disk back in the drive. */
-    USBMSC_Ejected = false;
+    /* A new configuration puts the disk back in the drive, if there is one. */
+    USBMSC_Ejected = USBMSC_NoMedium;
     USBMSC_SetSense(USB_MSC_SENSE_NO_SENSE, USB_MSC_ASC_NONE);
 
     if(!USBMSC_OpenEndpoints())
@@ -741,7 +742,7 @@ static void USBMSC_ExecuteCommand(const uint8_t *Command)
             /* LoEj with Start clear ejects the disk; with Start set, loads it. */
             if((Command[4] & 0x02U) != 0U)
             {
-                USBMSC_Ejected = (Command[4] & 0x01U) == 0U;
+                USBMSC_Ejected = USBMSC_NoMedium || ((Command[4] & 0x01U) == 0U);
             }
 
             /* Everything the host wrote must be permanent before the eject completes. */
@@ -923,14 +924,16 @@ static void USBMSC_WriteLittleEndian32(uint8_t *Data, uint32_t Value)
 
 bool USBMSC_Init(const USBMSC_MediaTypeDef *Media)
 {
-    if((Media == NULL) || (Media->Read == NULL) || (Media->BlockCount == 0U))
+    if((Media == NULL) || (Media->Read == NULL))
     {
         return false;
     }
 
+    /* No blocks: a drive with no disk in it, as an empty card reader shows. */
     USBMSC_Media = Media;
+    USBMSC_NoMedium = Media->BlockCount == 0U;
     USBMSC_Configured = false;
-    USBMSC_Ejected = false;
+    USBMSC_Ejected = USBMSC_NoMedium;
     USBMSC_Stage = USB_MSC_STAGE_COMMAND;
     USBMSC_Pending = USB_MSC_PENDING_NONE;
     USBMSC_SetSense(USB_MSC_SENSE_NO_SENSE, USB_MSC_ASC_NONE);
@@ -982,4 +985,9 @@ void USBMSC_Deinit(void)
 bool USBMSC_IsEjected(void)
 {
     return USBMSC_Ejected;
+}
+
+bool USBMSC_IsConfigured(void)
+{
+    return USBMSC_Configured;
 }

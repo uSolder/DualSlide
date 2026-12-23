@@ -11,11 +11,17 @@
  *       Render_Box(Target, 100, 100, 200, 50, RENDER_BLUE);          // filled rectangle
  *       Render_FillCircle(Target, 400, 240, 30, RENDER_YELLOW);      // ball
  *       Render_DrawLine(Target, 0, 479, 799, 0, 3, RENDER_RED);      // 3 pixels thick
- *       Render_DrawTextAligned(Target, &OpenSansBold36, "GAME OVER", 400, 200, RENDER_ALIGN_CENTRE, RENDER_WHITE);
- *       Render_DrawTextf(Target, &OpenSans20, 10, 10, RENDER_WHITE, "SCORE %d", Score);
+ *       Render_DrawTextAligned(Target, Title, "GAME OVER", 400, 200, RENDER_ALIGN_CENTRE, RENDER_WHITE);
+ *       Render_DrawTextf(Target, Small, 10, 10, RENDER_WHITE, "SCORE %d", Score);
+ *       Render_DrawSprite(Target, Ship, Frame, ShipX, ShipY, 2, RENDER_FLIP_NONE);  // twice its size
  *
  *   X runs left to right (0 to 799), Y top to bottom (0 to 479). Text is
  *   placed by its top edge. Anything off screen is simply not drawn.
+ *
+ *   Fonts and sprites are assets: fetch them once in Init, for example
+ *   Title = Assets_GetFont("dualslide.system.font-bold-36") (assets.h). Text
+ *   is UTF-8; accented letters are drawn without their accents and anything a
+ *   font lacks is drawn as a box.
  *
  * COLOURS
  *
@@ -164,6 +170,42 @@ typedef struct
     Render_ColourIndexTypeDef TransparentColour;
 } Render_ImageTypeDef;
 
+/** Render_SpriteTypeDef.TransparentSlot when every slot is drawn. */
+#define RENDER_SPRITE_NO_TRANSPARENT         (255U)
+
+/** Render_DrawSprite() flips, which can be combined. */
+#define RENDER_FLIP_NONE                     (0x00U)
+#define RENDER_FLIP_HORIZONTAL               (0x01U)
+#define RENDER_FLIP_VERTICAL                 (0x02U)
+
+/** Largest Render_DrawSprite() scale: any whole number from 1 up to this. */
+#define RENDER_SPRITE_MAX_SCALE              (255U)
+
+/**
+ * @brief A small packed picture, for details such as a ship, a coin or an
+ *        icon. Not for backgrounds: draw scenes with code.
+ *
+ * Each pixel is a slot, 2, 4 or 5 bits, whose colour is Colours[slot]. Pixels
+ * holds FrameCount frames, each Height rows of RowBytes bytes, top row
+ * first. A row is a stream of bits, lowest bit of each byte first: pixel x
+ * is bits x * BitsPerPixel onwards, so at 5 bits a pixel may continue into
+ * the next byte. Sprite
+ * assets (Assets_GetSprite()) arrive like this, with their colours already
+ * in the game's palette; a game can also make one in code.
+ */
+typedef struct
+{
+    uint16_t Width;
+    uint16_t Height;
+    uint16_t FrameCount;
+    uint8_t BitsPerPixel;                    /* 2, 4 or 5 */
+    uint8_t TransparentSlot;                 /* Not drawn; RENDER_SPRITE_NO_TRANSPARENT for none */
+    uint16_t RowBytes;                       /* (Width x BitsPerPixel + 7) / 8 */
+    uint16_t Reserved;
+    const uint8_t *Pixels;
+    Render_ColourIndexTypeDef Colours[32];   /* One for each of the 1 << BitsPerPixel slots */
+} Render_SpriteTypeDef;
+
 /**
  * @brief Where text sits relative to the X given to Render_DrawTextAligned().
  */
@@ -296,6 +338,22 @@ void Render_FillRect(Render_TargetTypeDef *Target, const Render_RectTypeDef *Rec
  * @return true when the polygon arguments were accepted; otherwise false.
  */
 bool Render_DrawPolygon(Render_TargetTypeDef *Target, const Render_PointTypeDef *Points, uint8_t PointCount, Render_ColourIndexTypeDef Colour);
+
+/**
+ * @brief Draw one frame of a sprite with its top-left corner at X, Y.
+ *
+ * Each sprite pixel becomes a Scale x Scale square, with sharp edges. Meant
+ * for small details; draw backgrounds and scenes with code.
+ *
+ * @param Target Writable CLUT8 render target.
+ * @param Sprite The sprite.
+ * @param Frame  0 to FrameCount - 1; any other draws nothing.
+ * @param X      Logical destination X coordinate.
+ * @param Y      Logical destination Y coordinate.
+ * @param Scale  1 to RENDER_SPRITE_MAX_SCALE; 0 draws nothing.
+ * @param Flip   RENDER_FLIP_NONE, or RENDER_FLIP_HORIZONTAL and/or RENDER_FLIP_VERTICAL.
+ */
+void Render_DrawSprite(Render_TargetTypeDef *Target, const Render_SpriteTypeDef *Sprite, uint16_t Frame, int16_t X, int16_t Y, uint8_t Scale, uint8_t Flip);
 
 /**
  * @brief Draw a complete image with its top-left corner at X, Y.
@@ -466,7 +524,7 @@ char *Render_FormatTextList(char *Buffer, uint32_t Size, const char *Format, va_
  * @brief Draw formatted text with its top-left corner at X, Y.
  *
  * Formats like Render_FormatText(), up to 127 characters:
- * Render_DrawTextf(Target, &OpenSans20, 10, 10, RENDER_WHITE, "SCORE %d", Score).
+ * Render_DrawTextf(Target, &SystemFont20, 10, 10, RENDER_WHITE, "SCORE %d", Score).
  */
 void Render_DrawTextf(Render_TargetTypeDef *Target, const Font *FontAsset, int16_t X, int16_t Y, Render_ColourIndexTypeDef Colour, const char *Format, ...);
 

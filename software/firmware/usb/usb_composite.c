@@ -40,12 +40,8 @@
 #define USB_COMPOSITE_WEBUSB_VENDOR_CODE        (0x01U)
 #define USB_COMPOSITE_MS_OS_VENDOR_CODE         (0x02U)
 
-/* WebUSB GET_URL: wIndex 2, wValue the URL's index. Chrome may offer to open it on plug-in. */
-#define USB_COMPOSITE_WEBUSB_GET_URL            (0x02U)
-#define USB_COMPOSITE_LANDING_PAGE_INDEX        (1U)
-#define USB_COMPOSITE_DESCRIPTOR_WEBUSB_URL     (0x03U)
-#define USB_COMPOSITE_WEBUSB_SCHEME_HTTPS       (0x01U)
-#define USB_COMPOSITE_LANDING_PAGE              "dualslide.usolder.com/#connect"
+/* No WebUSB landing page: with one, Chrome offers to open the website whenever a DualSlide is plugged in. */
+#define USB_COMPOSITE_NO_LANDING_PAGE           (0U)
 #define USB_COMPOSITE_MS_OS_DESCRIPTOR_INDEX    (0x07U)
 
 #define USB_COMPOSITE_BOS_LENGTH                (5U + 24U + 28U)
@@ -133,23 +129,8 @@ static const uint8_t USBComposite_LanguageDescriptor[] =
     4U, USB_COMPOSITE_DESCRIPTOR_STRING, 0x09U, 0x04U   /* English (United States) */
 };
 
-/* The landing page as a WebUSB URL descriptor: the scheme byte stands for https://. */
-static const struct __attribute__((packed))
-{
-    uint8_t Length;
-    uint8_t DescriptorType;
-    uint8_t Scheme;
-    char Url[sizeof(USB_COMPOSITE_LANDING_PAGE) - 1U] __attribute__((nonstring));  /* No terminating zero */
-} USBComposite_LandingPage =
-{
-    (uint8_t)(3U + sizeof(USB_COMPOSITE_LANDING_PAGE) - 1U),
-    USB_COMPOSITE_DESCRIPTOR_WEBUSB_URL,
-    USB_COMPOSITE_WEBUSB_SCHEME_HTTPS,
-    USB_COMPOSITE_LANDING_PAGE
-};
-
 /*
- * BOS: the WebUSB capability (with the website as its landing page) and the Microsoft OS 2.0
+ * BOS: the WebUSB capability (without a landing page) and the Microsoft OS 2.0
  * capability, which points Windows at USBComposite_MsOsDescriptorSet.
  */
 static const uint8_t USBComposite_BosDescriptor[] =
@@ -164,7 +145,7 @@ static const uint8_t USBComposite_BosDescriptor[] =
     0x8BU, 0xFDU, 0xA0U, 0x76U, 0x88U, 0x15U, 0xB6U, 0x65U,
     0x00U, 0x01U,                                   /* bcdVersion 1.00 */
     USB_COMPOSITE_WEBUSB_VENDOR_CODE,
-    USB_COMPOSITE_LANDING_PAGE_INDEX,               /* iLandingPage */
+    USB_COMPOSITE_NO_LANDING_PAGE,                  /* iLandingPage */
 
     /* Microsoft OS 2.0 platform capability, {D8DD60DF-4589-4CC7-9CD2-659D9E648A9F} */
     28U, USB_COMPOSITE_DESCRIPTOR_CAPABILITY, USB_COMPOSITE_CAPABILITY_PLATFORM, 0x00U,
@@ -462,7 +443,7 @@ static bool USBComposite_HandleRequest(void *Context, const USBDevice_SetupPacke
 
     (void)Context;
 
-    /* Windows asks for its Microsoft OS 2.0 descriptor set, and Chrome for the WebUSB landing page. */
+    /* Windows asks for its Microsoft OS 2.0 descriptor set. */
     if(((Setup->RequestType & USB_COMPOSITE_REQUEST_RECIPIENT_MASK) == USB_COMPOSITE_RECIPIENT_DEVICE) &&
        ((Setup->RequestType & USB_COMPOSITE_REQUEST_TYPE_MASK) == USB_COMPOSITE_REQUEST_TYPE_VENDOR))
     {
@@ -475,14 +456,6 @@ static bool USBComposite_HandleRequest(void *Context, const USBDevice_SetupPacke
         {
             Data->InData = USBComposite_MsOsDescriptorSet;
             Data->InLength = sizeof(USBComposite_MsOsDescriptorSet);
-            return true;
-        }
-
-        if((Setup->Request == USB_COMPOSITE_WEBUSB_VENDOR_CODE) && (Setup->Index == USB_COMPOSITE_WEBUSB_GET_URL) &&
-           (Setup->Value == USB_COMPOSITE_LANDING_PAGE_INDEX))
-        {
-            Data->InData = (const uint8_t *)&USBComposite_LandingPage;
-            Data->InLength = sizeof(USBComposite_LandingPage);
             return true;
         }
 

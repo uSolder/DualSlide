@@ -75,7 +75,7 @@ bool FirmwareUpdate_Begin(const uint8_t *Data, uint16_t Length)
 
     Size = FirmwareUpdate_Read32(&Data[0]);
 
-    if((Size < 8U) || (Size > FIRMWARE_IMAGE_APPLICATION_SIZE))
+    if((Size < 8U) || (Size > FIRMWARE_IMAGE_MAX_IMAGE_SIZE))
     {
         return false;
     }
@@ -169,6 +169,12 @@ bool FirmwareUpdate_Finish(void)
     FirmwareUpdate_SealedMilliseconds = SystemTime_GetMilliseconds();
     FirmwareUpdate_RestartRequested = true;
     return true;
+}
+
+void FirmwareUpdate_RequestRestart(void)
+{
+    FirmwareUpdate_SealedMilliseconds = SystemTime_GetMilliseconds();
+    FirmwareUpdate_RestartRequested = true;
 }
 
 bool FirmwareUpdate_TakeRestartRequest(void)

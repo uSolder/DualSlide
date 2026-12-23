@@ -1,17 +1,21 @@
 # DualSlide web integration
 
-This guide is for the team building the DualSlide website. It covers three
-features, all through Chrome or Edge on a computer the DualSlide is plugged
-into by USB-C:
+This guide is for the team building the DualSlide website. It covers what the
+page can do with a DualSlide plugged into a computer by USB-C:
 
 1. **Real controls in the web emulator**: the DualSlide streams its sliders and
    buttons to the page.
 2. **Asset upload**: copying fonts and sounds (`.dsa` files) onto the DualSlide.
 3. **Firmware update**: putting new firmware on the DualSlide from the page.
+4. **The drive** (section 7): the DualSlide describes itself in a file on its
+   drive and installs firmware saved there, so the device page and firmware
+   updates also work in browsers without WebUSB.
 
-All of it needs firmware 1.1.0 or later. The browser APIs are WebUSB (features 1
-and 3) and the File System Access API (feature 2). Firefox and Safari have
-neither, so show a clear "use Chrome or Edge" message there.
+Features 1 to 3 need firmware 1.1.0 or later and use WebUSB (1 and 3) and the
+File System Access API (2), so they work in Chrome and Edge. Feature 4 needs
+firmware 1.2.0 or later and works in every
+browser, because the person copies the file themselves. In Firefox and Safari,
+offer the drive route (section 7) instead of a "use Chrome or Edge" message.
 
 ---
 
@@ -34,7 +38,6 @@ When it's plugged in, the DualSlide is one USB device with two interfaces:
 | Product string | `DualSlide` |
 | Serial | 24 hex digits (the chip's 96-bit unique ID) |
 | Device version (`bcdDevice`) | **The firmware version**: 1.1.0 is `0x0110` (see below) |
-| WebUSB landing page | `https://dualslide.usolder.com/#connect` |
 
 > **Note:** `1209:0002` is a pid.codes *test* ID. We'll replace it with our
 > own allocated product ID before release. Keep the IDs in one constant.
@@ -114,10 +117,9 @@ The device version holds minor and patch numbers up to 15 each. GET_INFO
 (section 2) gives the same version as full 16-bit numbers, plus everything else
 (serial, running game, memory), once the page has opened the device.
 
-**Landing page.** The device names `https://dualslide.usolder.com/#connect` as
-its WebUSB landing page. Some Chrome versions use this to suggest the site when
-a DualSlide is plugged in, and Chrome's device picker may show it. Make that
-URL open the connect flow.
+**No landing page.** The device names no WebUSB landing page, so Chrome
+doesn't offer to open the website when a DualSlide is plugged in. Detection is
+up to the page (above).
 
 ---
 
@@ -492,8 +494,9 @@ user doesn't press anything.
 It's safe at every step. Nothing is installed until the whole image has
 arrived and its CRC matches. If the cable comes out or the power fails
 partway, the DualSlide keeps (or returns to) working firmware, and the page
-can simply start again. Games, assets and saves on the drive are never
-touched.
+can simply start again. Games, assets and saves are never touched, with one
+exception: firmware 1.2.0 can't be reached this way from 1.1 or earlier (see
+"Updating from firmware 1.1 or earlier" below).
 
 ### Firmware releases
 
@@ -505,7 +508,7 @@ The asset names never change:
 |---|---|
 | `firmware.json` | The manifest the website reads (below) |
 | `DualSlideFirmware.bin` | The update image, sent with UPDATE_BEGIN/WRITE/FINISH |
-| `DualSlideFirmware.elf`, `DualSlideBootloader.elf` | First install on a new board, with STM32CubeProgrammer. Not for the website |
+| `DualSlideFirmware.elf`, `DualSlideBootloader.elf` | The full install, with STM32CubeProgrammer: a new board, or a DualSlide on 1.1 or earlier moving to 1.2.0 or later (below). Not for the website. Every DualSlide should leave the factory with 1.2.0 or later, so it can be updated from any browser (section 7) |
 
 `firmware.json`:
 
@@ -517,6 +520,7 @@ The asset names never change:
   "size": 133776,
   "crc32": "2171c319",
   "sha256": "ff1c34db…",
+  "update_from": "1.2.0",
   "url": "https://raw.githubusercontent.com/uSolder/DualSlide/firmware/v1.1.0/DualSlideFirmware.bin",
   "release": "https://github.com/uSolder/DualSlide/releases/tag/v1.1.0"
 }
@@ -524,6 +528,42 @@ The asset names never change:
 
 `size` and `crc32` are what UPDATE_BEGIN needs. Check the downloaded `.bin`
 against both, and `sha256`, before sending anything.
+
+`update_from` is the oldest running firmware that may take this image as an
+ordinary update. Releases from 1.2.0 on have it; a manifest without it (1.1.0)
+means `"1.0.0"`. Offer the update, by WebUSB or `FIRMWARE.BIN`, only when the
+DualSlide's firmware (GET_INFO, or `firmware=` in `DSINFO.TXT`) is at least
+`update_from`.
+
+### Updating from firmware 1.1 or earlier
+
+**Never offer 1.2.0 or later as an update to a DualSlide on 1.1.x or 1.0.x.**
+Firmware 1.2.0 changes the flash layout and the bootloader, which an update
+can't replace:
+- The 1.1 bootloader looks for staged updates where 1.1 keeps them. Firmware
+  1.2.0 stages them elsewhere, so after such an update no later update would
+  ever install.
+- The drive is laid out differently, so 1.2.0 would start with an empty drive:
+  every game and asset on it would be gone.
+
+The rule for the page: compare the running firmware with `update_from`. When
+it is older, don't send the image. Say instead that this DualSlide needs a
+full install of the new firmware (a support procedure), and that its games
+should be copied off the `DUALSLIDE` drive first.
+
+The full install, for support:
+1. Copy everything off the `DUALSLIDE` drive and check that the copies open.
+2. Put the DualSlide in ST's ROM bootloader (Recovery, below).
+3. Program `DualSlideBootloader.elf` and `DualSlideFirmware.elf` with
+   STM32CubeProgrammer. Don't choose a full-chip erase: programming the files
+   erases only what they need, which keeps the saves.
+4. On its first start the DualSlide finds the old drive layout, starts an
+   empty drive and formats it.
+5. Copy the games back. Each bundled `.dsg` installs what it needs; old games
+   (format 1) show "Game update needed" until replaced with their 1.2 builds.
+
+To go back to 1.1, do the same with the 1.1.0 release's `.elf` files. That
+also empties the drive, so copy it off first.
 
 **Fetching from the page.** GitHub serves release downloads without CORS
 headers, so browser code can't fetch them. The release workflow therefore also
@@ -637,7 +677,136 @@ STM32CubeProgrammer. That's a support procedure, not part of the website.
 
 ---
 
-## 7. Test checklist
+## 7. The drive (every browser)
+
+The DualSlide's drive (`DUALSLIDE`) is an ordinary USB drive, so any browser
+can use it: the page reads a file from it through a file picker or a dropped
+folder, and saves files for the person to copy onto it. Two files at the top
+of the drive make this work, `DSINFO.TXT` and `FIRMWARE.BIN`. Both need
+firmware 1.2.0 or later; older firmware has neither. (Test builds before 1.2.0
+also wrote a `SYSTEM.DSA`; the release doesn't, and an old copy can be
+deleted.)
+
+If the DualSlide can't read its drive, it shows that on its screen and the
+computer sees a drive with no disk in it (like an empty card reader). The
+person chooses on the DualSlide whether to erase it; WebUSB, including
+firmware updates, still works meanwhile.
+
+### `DSINFO.TXT`: the DualSlide describes itself
+
+A read-only text file of `key=value` lines. The first line is `DualSlide`.
+Lines end in CRLF.
+
+```text
+DualSlide
+firmware=1.2.0
+serial=3135510A
+drive_bytes=624128
+free_bytes=509952
+update_problem=it is older than the firmware this DualSlide has
+```
+
+| Key | Value |
+|-----|-------|
+| `firmware` | Running firmware version, `major.minor.patch`. |
+| `serial` | 8 capital hex digits, the same serial as GET_INFO. |
+| `drive_bytes` | Size of the drive's data area: clusters × cluster size. |
+| `free_bytes` | Free clusters × cluster size, worked out when the file is read. |
+| `update_problem` | Only present after the DualSlide turned down a `FIRMWARE.BIN`. A short sentence to show the person. It lasts until the DualSlide next restarts, apart from the restart that brings an ejected drive back. |
+
+Rules for the page:
+- Ignore lines you don't know; later firmware may add keys.
+- The file is always 512 bytes. The text is padded with spaces up to a final
+  CRLF, so trim each line.
+- The DualSlide generates the contents each time the computer reads it. If the
+  file is deleted, the DualSlide recreates it at its next start.
+- The computer keeps the copy it read earlier. Tested on Windows: after a
+  file was copied onto the drive, reading `DSINFO.TXT` again (even 30 s
+  later) still gave the old `free_bytes`, though the DualSlide had the new
+  number. So treat `free_bytes` as it was when the drive appeared. It is
+  fresh again whenever the drive reappears: after the DualSlide is replugged,
+  or after it restarts (an update, or an ejected `FIRMWARE.BIN` that was
+  turned down).
+
+### `FIRMWARE.BIN`: install firmware by copying a file
+
+To update without WebUSB, give the person the release's `DualSlideFirmware.bin`
+saved as **`FIRMWARE.BIN`** and ask them to copy it to the top of the
+`DUALSLIDE` drive, then eject the drive.
+
+The DualSlide looks at `FIRMWARE.BIN` once the computer has finished with it:
+- when the drive is ejected,
+- when the computer has written nothing for 1 second, or
+- when the cable comes out (or, if the DualSlide loses power, at its next
+  start).
+
+It checks the file as UPDATE_FINISH does: it must be firmware for this board,
+complete and undamaged, and the same version or newer than the one running.
+- **Good file:** it is copied to the spare flash, `FIRMWARE.BIN` is deleted,
+  and the DualSlide restarts. The bootloader installs it and the DualSlide
+  comes back as it was (on if it was on, off if it was off). Games, assets and
+  saves stay. The drive disappears and comes back during this, which is
+  normal.
+- **The firmware already installed:** the file is deleted and nothing else
+  happens.
+- **Bad file:** the file is deleted, nothing is installed, and `DSINFO.TXT`
+  gains an `update_problem` line. If the drive was ejected, the DualSlide
+  restarts as well, so the drive comes back by itself with the reason in
+  `DSINFO.TXT` (the line survives that one restart). The texts are:
+
+  | `update_problem=` | Meaning |
+  |-------------------|---------|
+  | `it isn't firmware for this DualSlide` | No info block, wrong board, or not a runnable image. |
+  | `it is older than the firmware this DualSlide has` | Older version than the running one. |
+  | `it is incomplete or damaged` | Size or CRC doesn't match the info block (a half-copied file, or one changed after building). |
+  | `it could not be stored; try again` | Writing the spare flash failed. |
+
+  While the computer is still writing, a file that looks incomplete is left
+  alone; it is only turned down once the computer has finished (one of the
+  three signals above).
+
+After the person ejects, the drive comes back by itself within a few seconds
+either way: read `DSINFO.TXT` again and check that `firmware=` shows the new version, or that
+an `update_problem` line explains why not.
+
+### The image info block
+
+The DualSlide only accepts an image that carries an info block, so the page
+should check for it before offering `FIRMWARE.BIN`. Images built from this
+version on have it; **the 1.1.0 release image does not**, so don't offer the
+drive route for it.
+
+The block is 24 bytes at offset `0x400` (1024) of the `.bin`, little-endian:
+
+| Offset | Size | Field | Value |
+|--------|------|-------|-------|
+| 0x400 | 4 | Magic | `INFO` (bytes `49 4E 46 4F`, `0x4F464E49` as a little-endian u32) |
+| 0x404 | 2 | Info version | 1 |
+| 0x406 | 2 | Board | 1 |
+| 0x408 | 2 | Version major | |
+| 0x40A | 2 | Version minor | |
+| 0x40C | 2 | Version patch | |
+| 0x40E | 2 | Reserved | 0 |
+| 0x410 | 4 | Image size | Must equal the file size. |
+| 0x414 | 4 | Image CRC | zlib CRC-32 of the whole file with these 4 bytes read as zero. |
+
+```js
+function imageInfo(image) {                         // image: Uint8Array of the .bin
+  if (image.length < 0x418) return null;
+  const v = new DataView(image.buffer, image.byteOffset, image.byteLength);
+  if (v.getUint32(0x400, true) !== 0x4F464E49 || v.getUint16(0x406, true) !== 1) return null;
+  const copy = image.slice(); copy.fill(0, 0x414, 0x418);
+  if (v.getUint32(0x410, true) !== image.length || crc32(copy) !== v.getUint32(0x414, true)) return null;
+  return { version: [v.getUint16(0x408, true), v.getUint16(0x40A, true), v.getUint16(0x40C, true)] };
+}
+```
+
+The `crc32` in `firmware.json` is the CRC of the file as it is, which is not
+the same number as the stamped image CRC.
+
+---
+
+## 8. Test checklist
 
 Stream and controls:
 - [ ] Connect on Windows, macOS and Linux with no driver install (Linux: udev rule).

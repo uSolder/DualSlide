@@ -50,8 +50,8 @@ except ImportError as exc:
 
 FONT_FILE = Path("OpenSans-VariableFont_wdth,wght.ttf")
 OUTPUT_DIRECTORY = Path("generated")
-OUTPUT_NAME = "open_sans"
-PUBLIC_NAME = "OpenSans"
+OUTPUT_NAME = "system_font"
+PUBLIC_NAME = "SystemFont"
 
 FONT_SIZES = [12, 16, 20, 28, 36]
 

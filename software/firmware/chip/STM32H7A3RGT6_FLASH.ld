@@ -13,17 +13,22 @@
 **                  Flash Bank 2: 0x08100000-0x0817FFFF
 **
 **                Bank 1 holds the bootloader (first 16 KB, a separate
-**                program), this firmware, and room for a downloaded update
-**                (update/firmware_image.h). The game disk fills Bank 2
-**                except for the final two sectors, which hold persistent
-**                storage.
+**                program), this firmware, room for a downloaded update
+**                (update/firmware_image.h) and part of the game disk. The
+**                rest of the disk fills Bank 2 except for the final two
+**                sectors, which hold persistent storage. The addresses and
+**                sizes are in update/flash_layout.h: CMakeLists.txt runs this
+**                file through the C preprocessor.
 **
 **                The DTCM holds the request to come back on after an update
 **                restart, which survives the reset, the USB stream's
-**                buffers, and the loaded game's assets.
+**                buffers, and the loaded game's assets. The CD domain's
+**                AHB SRAM holds tables that need not be fast.
 **
 ******************************************************************************
 */
+
+#include "flash_layout.h"
 
 ENTRY(Reset_Handler)
 
@@ -34,9 +39,10 @@ _Game_Memory_Size = 168K;    /* RAM for one loaded game's code and data */
 MEMORY
 {
   ITCMRAM   (xrw) : ORIGIN = 0x00000000, LENGTH = 64K
-  FLASH     (rx)  : ORIGIN = 0x08004000, LENGTH = 240K   /* After the bootloader; update/firmware_image.h */
-  DISK      (rw)  : ORIGIN = 0x08100000, LENGTH = 496K
-  STORAGE   (rw)  : ORIGIN = 0x0817C000, LENGTH = 16K
+  FLASH     (rx)  : ORIGIN = FLASH_LAYOUT_SLOT_ADDRESS, LENGTH = FLASH_LAYOUT_SLOT_SIZE
+  DISK_1    (rw)  : ORIGIN = FLASH_LAYOUT_DRIVE_1_ADDRESS, LENGTH = FLASH_LAYOUT_DRIVE_1_SIZE
+  DISK_2    (rw)  : ORIGIN = FLASH_LAYOUT_DRIVE_2_ADDRESS, LENGTH = FLASH_LAYOUT_DRIVE_2_SIZE
+  STORAGE   (rw)  : ORIGIN = FLASH_LAYOUT_STORAGE_ADDRESS, LENGTH = FLASH_LAYOUT_STORAGE_SIZE
   DTCMRAM   (xrw) : ORIGIN = 0x20000000, LENGTH = 128K
   AXI_SRAM1 (xrw) : ORIGIN = 0x24000000, LENGTH = 256K
   AXI_SRAM2 (xrw) : ORIGIN = 0x24040000, LENGTH = 384K
@@ -45,8 +51,11 @@ MEMORY
   RAM_SRD   (xrw) : ORIGIN = 0x38000000, LENGTH = 32K
 }
 
-__disk_flash_start__ = ORIGIN(DISK);
-__disk_flash_end__ = ORIGIN(DISK) + LENGTH(DISK);
+/* The disk's two parts, in the order disk.c numbers their sectors. */
+__disk_flash_start__ = ORIGIN(DISK_1);
+__disk_flash_end__ = ORIGIN(DISK_1) + LENGTH(DISK_1);
+__disk_flash_2_start__ = ORIGIN(DISK_2);
+__disk_flash_2_end__ = ORIGIN(DISK_2) + LENGTH(DISK_2);
 __storage_flash_start__ = ORIGIN(STORAGE);
 __storage_flash_end__ = ORIGIN(STORAGE) + LENGTH(STORAGE);
 _estack = ORIGIN(AXI_SRAM1) + LENGTH(AXI_SRAM1);
@@ -57,6 +66,9 @@ SECTIONS
   {
     . = ALIGN(4);
     KEEP(*(.isr_vector))
+    /* The image's info block, at a fixed offset (update/firmware_image.h). */
+    . = 0x400;
+    KEEP(*(.firmware_info))
     . = ALIGN(4);
   } >FLASH
 
@@ -180,6 +192,19 @@ SECTIONS
     __asset_memory_end__ = .;
   } >DTCMRAM
 
+  /*
+   * Tables that need not be fast, out of the DTCM so asset memory can have
+   * it. SystemInit() turns this RAM on (DATA_IN_D2_SRAM); nothing here
+   * survives a reset or starts with a value.
+   */
+  .ahb_sram (NOLOAD) :
+  {
+    . = ALIGN(4);
+    *(.ahb_sram)
+    *(.ahb_sram*)
+    . = ALIGN(4);
+  } >RAM_CD
+
   .ltdc_framebuffer0 (NOLOAD) :
   {
     . = ALIGN(128);
@@ -218,4 +243,6 @@ SECTIONS
   ASSERT((__ltdc_framebuffer0_end__ - __ltdc_framebuffer0_start__) <= LENGTH(AXI_SRAM2), "Framebuffer 0 exceeds AXI SRAM2")
   ASSERT((__ltdc_framebuffer1_end__ - __ltdc_framebuffer1_start__) <= LENGTH(AXI_SRAM3), "Framebuffer 1 exceeds AXI SRAM3")
   ASSERT(_end <= (ORIGIN(AXI_SRAM1) + LENGTH(AXI_SRAM1)), "Program data, BSS, heap, and stack exceed AXI SRAM1")
+  /* An update is staged with a 32-byte header (update/firmware_image.h). */
+  ASSERT((LOADADDR(.data) + SIZEOF(.data) - ORIGIN(FLASH)) <= (FLASH_LAYOUT_STAGING_SIZE - 32), "The firmware image does not fit staging")
 }

@@ -28,11 +28,25 @@
  *   RELO  Required. Relocations to apply once the image is placed in memory:
  *         an array of uint32_t entries, each GAME_FILE_RELOCATION_* in the top
  *         four bits and a byte offset into the image in the rest.
- *   DEPS  Only in games that use assets (asset_file.h), and then marked
- *         required, so firmware without assets asks for an update. An array
- *         of GameFile_DependencyTypeDef: the assets the game needs. The game
- *         is offered only when every one is installed, and they are loaded
- *         with it.
+ *   DEPS  Only in games that use shared assets (asset_file.h), and then
+ *         marked required. A GameFile_DependenciesTypeDef, then Count entries of
+ *         EntrySize bytes, each starting with a GameFile_DependencyTypeDef:
+ *         the shared assets the game needs, with their plain names for
+ *         messages. The game is offered only when every one is installed in
+ *         the ASSETS folder, and they are loaded with it.
+ *   ASET  Only in games with private assets, and then marked required. A
+ *         GameFile_AssetsTypeDef, then Count GameFile_FileEntryTypeDef (offsets
+ *         from the start of the chunk), then whole asset files that only this
+ *         game uses. They are loaded with it, and never installed.
+ *
+ * BUNDLE
+ *
+ *   FileSize and FileCRC cover the game only. A bundle may follow it: a
+ *   GameFile_BundleTypeDef, Count GameFile_FileEntryTypeDef (offsets from the
+ *   start of the bundle), then whole asset files, the shared assets the game
+ *   names in DEPS. The firmware installs them in the ASSETS folder and cuts
+ *   the file back to FileSize (bundle_install.h). A bundle that is not
+ *   exactly right is ignored, and so are any other bytes after FileSize.
  *
  *   Readers skip chunks they do not recognise, unless GAME_FILE_CHUNK_REQUIRED
  *   is set, in which case the game needs a newer DualSlide. New kinds of
@@ -50,6 +64,8 @@
  *
  *   Every format version keeps the header up to and including GameVersion
  *   where it is now, so any firmware can name the update a newer file needs.
+ *
+ *   docs/file-formats.md describes format 2 byte by byte.
  */
 
 #ifndef GAME_FILE_H
@@ -75,7 +91,7 @@ extern "C" {
 #define GAME_FILE_SIGNATURE_SIZE            (8U)
 
 /** Version of the layout described here. */
-#define GAME_FILE_FORMAT_MAJOR              (1U)
+#define GAME_FILE_FORMAT_MAJOR              (2U)
 #define GAME_FILE_FORMAT_MINOR              (0U)
 
 /** CPU and calling convention of the code: ARMv7E-M, Thumb, FPv5-D16, hard float. */
@@ -86,9 +102,20 @@ extern "C" {
 #define GAME_FILE_CHUNK_CODE                (0x45444F43UL) /* "CODE" */
 #define GAME_FILE_CHUNK_RELOCATIONS         (0x4F4C4552UL) /* "RELO" */
 #define GAME_FILE_CHUNK_DEPENDENCIES        (0x53504544UL) /* "DEPS" */
+#define GAME_FILE_CHUNK_ASSETS              (0x54455341UL) /* "ASET" */
 
-/** Most assets one game may need. */
+/** Most shared assets one game may need (DEPS). */
 #define GAME_FILE_MAX_DEPENDENCIES          (16U)
+
+/** Most private assets one game may carry (ASET). */
+#define GAME_FILE_MAX_PRIVATE_ASSETS        (64U)
+
+/** Most shared assets one bundle may carry. */
+#define GAME_FILE_MAX_BUNDLED_ASSETS        (16U)
+
+/** The bundle after a game: "BNDL", and the layout described here. */
+#define GAME_FILE_BUNDLE_MAGIC              (0x4C444E42UL)
+#define GAME_FILE_BUNDLE_VERSION            (1U)
 
 /** Chunk flag: a reader that does not understand this chunk must not run the game. */
 #define GAME_FILE_CHUNK_REQUIRED            (0x00000001UL)
@@ -108,7 +135,7 @@ extern "C" {
 #define GAME_FILE_DESCRIPTION_SIZE          (128U)
 
 /** Longest message GameFile_DescribeProblem() writes, including the terminating zero. */
-#define GAME_FILE_MESSAGE_SIZE              (128U)
+#define GAME_FILE_MESSAGE_SIZE              (192U)
 
 /* -------------------------------------------------------------------------- */
 /* Types                                                                      */
@@ -188,8 +215,49 @@ typedef struct
     char Identifier[GAME_FILE_IDENTIFIER_SIZE];   /* The asset's identifier */
     uint32_t Type;                                /* ASSET_FILE_TYPE_* (asset_file.h) */
     GameFile_VersionTypeDef MinimumVersion;       /* Same major, at least this minor and patch */
+    char Name[GAME_FILE_NAME_SIZE];               /* The asset's plain name, for messages */
     uint32_t Reserved;
 } GameFile_DependencyTypeDef;
+
+/**
+ * @brief Start of the DEPS chunk.
+ */
+typedef struct
+{
+    uint32_t EntrySize;                     /* At least sizeof(GameFile_DependencyTypeDef), a multiple of 4 */
+    uint32_t Count;                         /* 0 to GAME_FILE_MAX_DEPENDENCIES */
+} GameFile_DependenciesTypeDef;
+
+/**
+ * @brief Start of the ASET chunk.
+ */
+typedef struct
+{
+    uint32_t Count;                         /* 1 to GAME_FILE_MAX_PRIVATE_ASSETS */
+    uint32_t Reserved;
+} GameFile_AssetsTypeDef;
+
+/**
+ * @brief Where one asset file lies, in the ASET chunk or a bundle.
+ */
+typedef struct
+{
+    uint32_t Offset;                        /* From the start of the chunk or bundle */
+    uint32_t Size;                          /* The asset file's FileSize */
+} GameFile_FileEntryTypeDef;
+
+/**
+ * @brief Start of a bundle, at file offset FileSize.
+ */
+typedef struct
+{
+    uint32_t Magic;                         /* GAME_FILE_BUNDLE_MAGIC */
+    uint32_t Version;                       /* GAME_FILE_BUNDLE_VERSION */
+    uint32_t BundleSize;                    /* The whole bundle; the file is exactly FileSize + BundleSize */
+    uint32_t BundleCRC;                     /* CRC-32 of the bundle's bytes after this member */
+    uint32_t Count;                         /* 1 to GAME_FILE_MAX_BUNDLED_ASSETS */
+    uint32_t Reserved;
+} GameFile_BundleTypeDef;
 
 /**
  * @brief Outcome of reading or checking a game file, from the player's view.
@@ -204,7 +272,9 @@ typedef enum
     GAME_FILE_WRONG_HARDWARE,               /* Code for a different CPU */
     GAME_FILE_TOO_LARGE,                    /* Needs more memory than this DualSlide has */
     GAME_FILE_REFUSED,                      /* Loaded, but the game declined to run */
-    GAME_FILE_ASSET_PROBLEM                 /* An asset it needs is missing or unusable (asset_library.h says which) */
+    GAME_FILE_ASSET_PROBLEM,                /* An asset it needs is missing or unusable (asset_library.h says which) */
+    GAME_FILE_INSTALL_WAITING,              /* Its bundle is waiting for the drive to be ejected or unplugged */
+    GAME_FILE_INSTALL_NO_ROOM               /* Its bundle could not be installed for want of room */
 } GameFile_ResultTypeDef;
 
 /** Starting value for GameFile_UpdateCrc(). */
@@ -226,7 +296,11 @@ _Static_assert(offsetof(GameFile_HeaderTypeDef, GameVersion) == 40U, "Game file 
 _Static_assert(sizeof(GameFile_ChunkTypeDef) == 16U, "Game file layout changed");
 _Static_assert(sizeof(GameFile_InfoTypeDef) == 240U, "Game file layout changed");
 _Static_assert(sizeof(GameFile_CodeTypeDef) == 16U, "Game file layout changed");
-_Static_assert(sizeof(GameFile_DependencyTypeDef) == 64U, "Game file layout changed");
+_Static_assert(sizeof(GameFile_DependencyTypeDef) == 96U, "Game file layout changed");
+_Static_assert(sizeof(GameFile_DependenciesTypeDef) == 8U, "Game file layout changed");
+_Static_assert(sizeof(GameFile_AssetsTypeDef) == 8U, "Game file layout changed");
+_Static_assert(sizeof(GameFile_FileEntryTypeDef) == 8U, "Game file layout changed");
+_Static_assert(sizeof(GameFile_BundleTypeDef) == 24U, "Game file layout changed");
 
 /* -------------------------------------------------------------------------- */
 /* Functions                                                                  */

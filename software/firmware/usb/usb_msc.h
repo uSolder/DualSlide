@@ -36,7 +36,7 @@ extern "C" {
  */
 typedef struct
 {
-    /** Number of USB_MSC_BLOCK_SIZE blocks on the medium. */
+    /** Number of USB_MSC_BLOCK_SIZE blocks on the medium; 0 for none (the host sees no disk in the drive). */
     uint32_t BlockCount;
 
     /** Read Count blocks starting at Block into Data. Return false on failure. */
@@ -86,6 +86,12 @@ void USBMSC_Process(void);
  *         device again; otherwise false.
  */
 bool USBMSC_IsEjected(void);
+
+/**
+ * @brief Whether a host has the drive configured: false before it does, and
+ *        once the cable is unplugged or the host resets the device.
+ */
+bool USBMSC_IsConfigured(void);
 
 #ifdef __cplusplus
 }

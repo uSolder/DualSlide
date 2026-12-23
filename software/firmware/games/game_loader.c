@@ -10,11 +10,16 @@
  *   3. the load image, into game memory, then the zeroed memory is cleared
  *   4. the relocations, a piece at a time, each adding the load address to
  *      one word of the image
- *   5. the assets the game names in its DEPS chunk (asset_library.h)
+ *   5. its assets: the shared ones its DEPS chunk names, and the private
+ *      ones in its ASET chunk (asset_library.h)
+ *
+ * A game whose file still carries a bundle is not run until the bundle is
+ * installed (bundle_install.h).
  */
 
 #include "game_loader.h"
 
+#include "bundle_install.h"
 #include "game_api.h"
 #include "game_memory.h"
 
@@ -39,9 +44,12 @@
 
 static uint8_t GameLoader_Buffer[GAME_LOADER_CHUNK_SIZE] __attribute__((aligned(4)));
 
-/* The game's assets, from its DEPS chunk. */
-static GameFile_DependencyTypeDef GameLoader_Dependencies[GAME_FILE_MAX_DEPENDENCIES] __attribute__((section(".dtcm")));
+/* The game's assets, from its DEPS and ASET chunks. Kept out of the DTCM, which asset memory has. */
+static GameFile_DependencyTypeDef GameLoader_Dependencies[GAME_FILE_MAX_DEPENDENCIES] __attribute__((section(".ahb_sram")));
 static uint32_t GameLoader_DependencyCount;
+static GameFile_FileEntryTypeDef GameLoader_PrivateEntries[GAME_FILE_MAX_PRIVATE_ASSETS] __attribute__((section(".ahb_sram")));
+static AssetLibrary_PrivateTypeDef GameLoader_Private;
+static FAT_FileTypeDef GameLoader_File;
 
 _Static_assert(GAME_LOADER_CHUNK_SIZE >= GAME_FILE_SUMMARY_BYTES, "The buffer must hold a summary");
 _Static_assert((GAME_LOADER_RELOCATION_BATCH * sizeof(uint32_t)) <= GAME_LOADER_CHUNK_SIZE, "Relocations must fit the buffer");
@@ -65,6 +73,7 @@ static uint32_t GameLoader_ReadStart(const FAT_FileTypeDef *File)
 static bool GameLoader_ReadDependencies(const FAT_FileTypeDef *File, uint32_t StartSize, const GameFile_HeaderTypeDef *Header)
 {
     GameFile_ChunkTypeDef Chunk;
+    GameFile_DependenciesTypeDef List;
     uint32_t Index;
 
     GameLoader_DependencyCount = 0U;
@@ -74,19 +83,57 @@ static bool GameLoader_ReadDependencies(const FAT_FileTypeDef *File, uint32_t St
         return true;
     }
 
-    /* GameFile_ReadSummary() checked the size. */
-    if(!FAT_Read(File, Chunk.Offset, GameLoader_Dependencies, Chunk.Size))
+    /* GameFile_ReadSummary() checked the chunk lies in the file and holds the list header. */
+    if(!FAT_Read(File, Chunk.Offset, &List, sizeof(List)) ||
+       (List.EntrySize < sizeof(GameFile_DependencyTypeDef)) || ((List.EntrySize % 4U) != 0U) ||
+       (List.Count > GAME_FILE_MAX_DEPENDENCIES) || (Chunk.Size != (sizeof(List) + (List.Count * List.EntrySize))))
     {
         return false;
     }
 
-    GameLoader_DependencyCount = Chunk.Size / sizeof(GameFile_DependencyTypeDef);
-
-    for(Index = 0U; Index < GameLoader_DependencyCount; Index++)
+    for(Index = 0U; Index < List.Count; Index++)
     {
-        GameLoader_Dependencies[Index].Identifier[GAME_FILE_IDENTIFIER_SIZE - 1U] = '\0';
+        GameFile_DependencyTypeDef *Dependency = &GameLoader_Dependencies[Index];
+
+        if(!FAT_Read(File, Chunk.Offset + sizeof(List) + (Index * List.EntrySize), Dependency, sizeof(*Dependency)))
+        {
+            return false;
+        }
+
+        Dependency->Identifier[GAME_FILE_IDENTIFIER_SIZE - 1U] = '\0';
+        Dependency->Name[GAME_FILE_NAME_SIZE - 1U] = '\0';
     }
 
+    GameLoader_DependencyCount = List.Count;
+    return true;
+}
+
+/* Reads the ASET chunk's table, if any, into GameLoader_Private. */
+static bool GameLoader_ReadPrivateAssets(const FAT_FileTypeDef *File, uint32_t StartSize, const GameFile_HeaderTypeDef *Header)
+{
+    GameFile_ChunkTypeDef Chunk;
+    GameFile_AssetsTypeDef List;
+
+    memset(&GameLoader_Private, 0, sizeof(GameLoader_Private));
+    GameLoader_File = *File;
+
+    if(!GameFile_FindChunk(GameLoader_Buffer, StartSize, Header, GAME_FILE_CHUNK_ASSETS, &Chunk))
+    {
+        return true;
+    }
+
+    if(!FAT_Read(File, Chunk.Offset, &List, sizeof(List)) || (List.Count == 0U) || (List.Count > GAME_FILE_MAX_PRIVATE_ASSETS) ||
+       (List.Reserved != 0U) || (Chunk.Size < (sizeof(List) + (List.Count * sizeof(GameFile_FileEntryTypeDef)))) ||
+       !FAT_Read(File, Chunk.Offset + sizeof(List), GameLoader_PrivateEntries, List.Count * sizeof(GameFile_FileEntryTypeDef)))
+    {
+        return false;
+    }
+
+    GameLoader_Private.File = &GameLoader_File;
+    GameLoader_Private.ChunkOffset = Chunk.Offset;
+    GameLoader_Private.ChunkSize = Chunk.Size;
+    GameLoader_Private.Entries = GameLoader_PrivateEntries;
+    GameLoader_Private.Count = List.Count;
     return true;
 }
 
@@ -95,14 +142,15 @@ static GameFile_ResultTypeDef GameLoader_CheckCrc(const FAT_FileTypeDef *File, c
     uint32_t Offset = offsetof(GameFile_HeaderTypeDef, FileCRC) + sizeof(Header->FileCRC);
     uint32_t State = GAME_FILE_CRC_START;
 
-    if(Header->FileSize != File->Size)
+    /* Anything after FileSize is a bundle, or ignored. */
+    if(Header->FileSize > File->Size)
     {
         return GAME_FILE_DAMAGED;
     }
 
-    while(Offset < File->Size)
+    while(Offset < Header->FileSize)
     {
-        uint32_t Count = File->Size - Offset;
+        uint32_t Count = Header->FileSize - Offset;
 
         Count = (Count > GAME_LOADER_CHUNK_SIZE) ? GAME_LOADER_CHUNK_SIZE : Count;
 
@@ -198,12 +246,25 @@ GameFile_ResultTypeDef GameLoader_ReadSummary(const FAT_FileTypeDef *File, GameF
         return Result;
     }
 
-    if(!GameLoader_ReadDependencies(File, Size, &Summary->Header))
+    if(Summary->Header.FileSize > File->Size)
     {
         return GAME_FILE_DAMAGED;
     }
 
-    return AssetLibrary_Check(GameLoader_Dependencies, GameLoader_DependencyCount, AssetProblem) ? GAME_FILE_OK : GAME_FILE_ASSET_PROBLEM;
+    /* Its bundle first: the assets it carries may be what it needs. */
+    if(BundleInstall_IsWaiting(File, Summary->Header.FileSize))
+    {
+        return BundleInstall_LacksRoom(File) ? GAME_FILE_INSTALL_NO_ROOM : GAME_FILE_INSTALL_WAITING;
+    }
+
+    /* BundleInstall_IsWaiting() read nothing into the buffer, which still holds the start of the file. */
+    if(!GameLoader_ReadDependencies(File, Size, &Summary->Header) || !GameLoader_ReadPrivateAssets(File, Size, &Summary->Header))
+    {
+        return GAME_FILE_DAMAGED;
+    }
+
+    return AssetLibrary_Check(GameLoader_Dependencies, GameLoader_DependencyCount, &GameLoader_Private, AssetProblem) ?
+           GAME_FILE_OK : GAME_FILE_ASSET_PROBLEM;
 }
 
 GameFile_ResultTypeDef GameLoader_Load(const FAT_FileTypeDef *File, const AppManager_AppTypeDef **Application,
@@ -275,7 +336,7 @@ GameFile_ResultTypeDef GameLoader_Load(const FAT_FileTypeDef *File, const AppMan
     }
 
     /* Before the entry point, so the game can fetch its assets from the start. */
-    if(!AssetLibrary_Load(GameLoader_Dependencies, GameLoader_DependencyCount, AssetProblem))
+    if(!AssetLibrary_Load(GameLoader_Dependencies, GameLoader_DependencyCount, &GameLoader_Private, AssetProblem))
     {
         memset(Memory, 0, Code.ImageSize);
         return GAME_FILE_ASSET_PROBLEM;
@@ -291,12 +352,18 @@ GameFile_ResultTypeDef GameLoader_Load(const FAT_FileTypeDef *File, const AppMan
     if((Loaded == NULL) ||
        ((const uint8_t *)Loaded < Memory) || ((const uint8_t *)(Loaded + 1) > &Memory[Code.ImageSize + Code.ZeroSize]) ||
        (Loaded->Init == NULL) || (Loaded->Render == NULL) ||
-       ((Loaded->Palette != NULL) && (Loaded->PaletteCount > APP_MANAGER_SPLASH_PALETTE_ENTRY_COUNT)))
+       ((Loaded->Palette != NULL) &&
+        ((Loaded->PaletteCount == 0U) || (Loaded->PaletteCount > APP_MANAGER_SPLASH_PALETTE_ENTRY_COUNT) ||
+         ((const uint8_t *)Loaded->Palette < Memory) ||
+         ((const uint8_t *)&Loaded->Palette[Loaded->PaletteCount] > &Memory[Code.ImageSize + Code.ZeroSize]))))
     {
         GameAPI_SetGame(NULL);
         AssetLibrary_Unload();
         return GAME_FILE_REFUSED;
     }
+
+    /* Shared sprites' standard colours, in the colours this game has. */
+    AssetLibrary_MatchColours(Loaded->Palette, Loaded->PaletteCount);
 
     *Application = Loaded;
     return GAME_FILE_OK;

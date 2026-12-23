@@ -5,9 +5,11 @@
 
 #include "asset_file.h"
 
+#include "adpcm.h"
 #include "firmware_version.h"
 #include "font.h"
 #include "mixer.h"
+#include "render.h"
 #include "sound.h"
 
 #include <math.h>
@@ -66,22 +68,24 @@ static bool AssetFile_IsFinite(float Value)
     return isfinite(Value) != 0;
 }
 
-static bool AssetFile_CheckFont(const uint8_t *Data, uint32_t Size)
+bool AssetFile_CheckFontTables(const uint8_t *Data, uint32_t TablesSize, uint32_t DataSize)
 {
     AssetFile_FontTypeDef Font;
     uint32_t Index;
 
-    if(Size < sizeof(Font))
+    if((Data == NULL) || (TablesSize > DataSize) || (TablesSize < sizeof(Font)))
     {
         return false;
     }
 
     memcpy(&Font, Data, sizeof(Font));
 
+    /* The header and tables must lie in the TablesSize bytes at hand; the bitmap anywhere in the data, or after them. */
     if((Font.GlyphCount == 0U) || ((Font.GlyphsOffset % 4U) != 0U) || ((Font.CodepointsOffset % 4U) != 0U) ||
-       !AssetFile_ArrayFits(Font.GlyphsOffset, Font.GlyphCount, sizeof(FontGlyph), Size) ||
-       ((Font.CodepointsOffset != 0U) && !AssetFile_ArrayFits(Font.CodepointsOffset, Font.GlyphCount, sizeof(uint32_t), Size)) ||
-       !AssetFile_Fits(Font.BitmapOffset, Font.BitmapSize, Size))
+       !AssetFile_ArrayFits(Font.GlyphsOffset, Font.GlyphCount, sizeof(FontGlyph), TablesSize) ||
+       ((Font.CodepointsOffset != 0U) && !AssetFile_ArrayFits(Font.CodepointsOffset, Font.GlyphCount, sizeof(uint32_t), TablesSize)) ||
+       !AssetFile_Fits(Font.BitmapOffset, Font.BitmapSize, DataSize) ||
+       ((TablesSize < DataSize) && (Font.BitmapOffset < TablesSize)))
     {
         return false;
     }
@@ -99,6 +103,11 @@ static bool AssetFile_CheckFont(const uint8_t *Data, uint32_t Size)
     }
 
     return true;
+}
+
+static bool AssetFile_CheckFont(const uint8_t *Data, uint32_t Size)
+{
+    return AssetFile_CheckFontTables(Data, Size, Size);
 }
 
 static bool AssetFile_CheckSound(const uint8_t *Data, uint32_t Size)
@@ -172,7 +181,47 @@ static bool AssetFile_CheckSound(const uint8_t *Data, uint32_t Size)
     return true;
 }
 
-static bool AssetFile_CheckSample(const uint8_t *Data, uint32_t Size)
+bool AssetFile_CheckSampleHeader(uint16_t TypeVersion, const AssetFile_SampleTypeDef *Header, uint32_t Size)
+{
+    const AssetFile_SampleTypeDef Sample = *Header;
+
+    /* Version 1 had one reserved word, always 0, where Encoding now is. */
+    if((TypeVersion == 1U) && ((Sample.Encoding != 0U) || (Sample.Reserved != 0U)))
+    {
+        return false;
+    }
+
+    /* Exactly these rates: 24000 Hz, and from type version 2 also 12000 and 8000 Hz. */
+    if((Sample.SampleRate != MIXER_CLIP_RATE_24000_HZ) &&
+       ((TypeVersion == 1U) || ((Sample.SampleRate != MIXER_CLIP_RATE_12000_HZ) && (Sample.SampleRate != MIXER_CLIP_RATE_8000_HZ))))
+    {
+        return false;
+    }
+
+    if((Size < sizeof(Sample)) || (Sample.SampleCount == 0U) || (Sample.Reserved != 0U) || (Sample.SamplesOffset < sizeof(Sample)))
+    {
+        return false;
+    }
+
+    switch(Sample.Encoding)
+    {
+        case MIXER_ENCODING_PCM16:
+            return ((Sample.SamplesOffset % 2U) == 0U) &&
+                   AssetFile_ArrayFits(Sample.SamplesOffset, Sample.SampleCount, sizeof(Audio_SampleTypeDef), Size);
+
+        case MIXER_ENCODING_IMA_ADPCM:
+        {
+            const uint32_t Bytes = ADPCM_GetSize(Sample.SampleCount);
+
+            return (Bytes != 0U) && ((Sample.SamplesOffset % 4U) == 0U) && AssetFile_Fits(Sample.SamplesOffset, Bytes, Size);
+        }
+
+        default:
+            return false;
+    }
+}
+
+static bool AssetFile_CheckSample(uint16_t TypeVersion, const uint8_t *Data, uint32_t Size)
 {
     AssetFile_SampleTypeDef Sample;
 
@@ -183,8 +232,14 @@ static bool AssetFile_CheckSample(const uint8_t *Data, uint32_t Size)
 
     memcpy(&Sample, Data, sizeof(Sample));
 
-    return (Sample.SampleRate == MIXER_SAMPLE_RATE_HZ) && (Sample.SampleCount != 0U) && ((Sample.SamplesOffset % 2U) == 0U) &&
-           AssetFile_ArrayFits(Sample.SamplesOffset, Sample.SampleCount, sizeof(Audio_SampleTypeDef), Size);
+    if(!AssetFile_CheckSampleHeader(TypeVersion, &Sample, Size))
+    {
+        return false;
+    }
+
+    /* Every block header too; a streamed sample's are checked as they are read (clip_stream.c). */
+    return (Sample.Encoding != MIXER_ENCODING_IMA_ADPCM) ||
+           ADPCM_Check(&Data[Sample.SamplesOffset], ADPCM_GetSize(Sample.SampleCount), Sample.SampleCount);
 }
 
 /* The newest data layout this firmware reads for Type, or 0 for an unknown type. */
@@ -203,6 +258,9 @@ static uint16_t AssetFile_GetTypeVersion(uint32_t Type)
 
         case ASSET_FILE_TYPE_DATA:
             return ASSET_FILE_DATA_VERSION;
+
+        case ASSET_FILE_TYPE_SPRITE:
+            return ASSET_FILE_SPRITE_VERSION;
 
         default:
             return 0U;
@@ -274,8 +332,10 @@ AssetFile_ResultTypeDef AssetFile_ReadSummary(const void *Data, uint32_t Size, A
     return ASSET_FILE_OK;
 }
 
-bool AssetFile_CheckData(uint32_t Type, const void *Data, uint32_t Size)
+bool AssetFile_CheckData(uint32_t Type, uint16_t TypeVersion, const void *Data, uint32_t Size)
 {
+    AssetFile_SpriteTypeDef Sprite;
+
     switch(Type)
     {
         case ASSET_FILE_TYPE_FONT:
@@ -285,14 +345,69 @@ bool AssetFile_CheckData(uint32_t Type, const void *Data, uint32_t Size)
             return AssetFile_CheckSound(Data, Size);
 
         case ASSET_FILE_TYPE_SAMPLE:
-            return AssetFile_CheckSample(Data, Size);
+            return AssetFile_CheckSample(TypeVersion, Data, Size);
 
         case ASSET_FILE_TYPE_DATA:
             return true;
 
+        case ASSET_FILE_TYPE_SPRITE:
+            return AssetFile_ReadSpriteHeader(Data, Size, &Sprite);
+
         default:
             return false;
     }
+}
+
+bool AssetFile_ReadSpriteHeader(const void *Data, uint32_t Size, AssetFile_SpriteTypeDef *Sprite)
+{
+    uint32_t Slots;
+    uint32_t PixelBytes;
+
+    if(Size < ASSET_FILE_SPRITE_HEADER_SIZE)
+    {
+        return false;
+    }
+
+    memset(Sprite, 0, sizeof(*Sprite));
+    memcpy(Sprite, Data, ASSET_FILE_SPRITE_HEADER_SIZE);
+
+    if((Sprite->Width < 1U) || (Sprite->Width > ASSET_FILE_SPRITE_MAX_SIDE) ||
+       (Sprite->Height < 1U) || (Sprite->Height > ASSET_FILE_SPRITE_MAX_SIDE) ||
+       (Sprite->FrameCount < 1U) || (Sprite->FrameCount > ASSET_FILE_SPRITE_MAX_FRAMES) ||
+       ((Sprite->BitsPerPixel != 2U) && (Sprite->BitsPerPixel != 4U) && (Sprite->BitsPerPixel != 5U)) ||
+       (Sprite->Colours > ASSET_FILE_SPRITE_STANDARD_COLOURS) || (Sprite->Reserved8 != 0U) || (Sprite->Reserved16 != 0U))
+    {
+        return false;
+    }
+
+    Slots = 1UL << Sprite->BitsPerPixel;
+
+    /* The table follows the header directly, and the pixels the table. */
+    if((Sprite->PixelsOffset != (ASSET_FILE_SPRITE_HEADER_SIZE + Slots)) || (Size < Sprite->PixelsOffset))
+    {
+        return false;
+    }
+
+    memcpy(Sprite->Table, (const uint8_t *)Data + ASSET_FILE_SPRITE_HEADER_SIZE, Slots);
+
+    if((Sprite->TransparentSlot != RENDER_SPRITE_NO_TRANSPARENT) &&
+       ((Sprite->TransparentSlot >= Slots) || (Sprite->Table[Sprite->TransparentSlot] != 0U)))
+    {
+        return false;
+    }
+
+    for(uint32_t Slot = 0U; Slot < Slots; Slot++)
+    {
+        if((Sprite->Colours == ASSET_FILE_SPRITE_STANDARD_COLOURS) && (Sprite->Table[Slot] >= RENDER_STANDARD_COLOUR_COUNT))
+        {
+            return false;
+        }
+    }
+
+    /* At most 64 x 128 x 80 bytes before the limit check, so nothing overflows. */
+    PixelBytes = (uint32_t)Sprite->FrameCount * Sprite->Height * ((((uint32_t)Sprite->Width * Sprite->BitsPerPixel) + 7U) / 8U);
+
+    return (PixelBytes <= ASSET_FILE_SPRITE_MAX_PIXEL_BYTES) && ((Size - Sprite->PixelsOffset) == PixelBytes);
 }
 
 bool AssetFile_IsVersionCompatible(const AssetFile_VersionTypeDef *Version, const AssetFile_VersionTypeDef *Required)
@@ -316,6 +431,9 @@ const char *AssetFile_DescribeType(uint32_t Type)
 
         case ASSET_FILE_TYPE_DATA:
             return "data";
+
+        case ASSET_FILE_TYPE_SPRITE:
+            return "sprite";
 
         default:
             return "asset";

@@ -5,8 +5,8 @@
  * A game loaded from a game file (game_file.h) is built separately from the
  * firmware, so it cannot call firmware functions directly. Instead its entry
  * point receives a GameAPI_TypeDef: tables of pointers to the firmware's
- * render, controls, sound, music, save and display functions, plus the
- * shared fonts. The entry point returns the game's AppManager_AppTypeDef.
+ * render, controls, sound, music, save, display and asset functions. The
+ * entry point returns the game's AppManager_AppTypeDef.
  *
  * Game authors never use these tables themselves. The game SDK provides the
  * usual functions (Render_Box(), Controls_WasPressed() and so on), which call
@@ -71,12 +71,12 @@ extern "C" {
 /* -------------------------------------------------------------------------- */
 
 /** Version of the API described in this file. */
-#define GAME_API_VERSION_MAJOR              (1U)
-#define GAME_API_VERSION_MINOR              (1U)
+#define GAME_API_VERSION_MAJOR              (2U)
+#define GAME_API_VERSION_MINOR              (0U)
 
 /** First firmware release that provides this API version. */
 #define GAME_API_MINIMUM_FIRMWARE_MAJOR     (1U)
-#define GAME_API_MINIMUM_FIRMWARE_MINOR     (1U)
+#define GAME_API_MINIMUM_FIRMWARE_MINOR     (2U)
 #define GAME_API_MINIMUM_FIRMWARE_PATCH     (0U)
 
 /* -------------------------------------------------------------------------- */
@@ -106,6 +106,7 @@ typedef struct
     char *(*FormatTextList)(char *Buffer, uint32_t Size, const char *Format, va_list Arguments);
     void (*DrawTexturedColumn)(Render_TargetTypeDef *Target, int16_t X, int16_t Y, uint16_t Height, const Render_ImageTypeDef *Texture, uint16_t U, int32_t VStart, int32_t VStep, const Render_ShadeTableTypeDef *Shade);
     void (*MakeShadeTable)(Render_ShadeTableTypeDef *Table, const uint32_t *Palette, uint16_t ColourCount, uint32_t Towards, uint8_t Amount);
+    void (*DrawSprite)(Render_TargetTypeDef *Target, const Render_SpriteTypeDef *Sprite, uint16_t Frame, int16_t X, int16_t Y, uint8_t Scale, uint8_t Flip);
 } GameAPI_RenderTypeDef;
 
 /** Buttons and sliders (controls.h). */
@@ -170,21 +171,6 @@ typedef struct
     bool (*SetPalette)(uint16_t FirstEntry, const Display_ColourTypeDef *Colours, uint16_t EntryCount);
 } GameAPI_DisplayTypeDef;
 
-/** Fonts built into the firmware (open_sans.h, open_sans_bold.h). */
-typedef struct
-{
-    const Font *OpenSans12;
-    const Font *OpenSans16;
-    const Font *OpenSans20;
-    const Font *OpenSans28;
-    const Font *OpenSans36;
-    const Font *OpenSansBold12;
-    const Font *OpenSansBold16;
-    const Font *OpenSansBold20;
-    const Font *OpenSansBold28;
-    const Font *OpenSansBold36;
-} GameAPI_FontsTypeDef;
-
 /** The device itself (system.h, random.h). */
 typedef struct
 {
@@ -222,16 +208,17 @@ typedef struct
     bool (*EraseSavedData)(void);
 } GameAPI_SettingsTypeDef;
 
-/** Assets the game named in its DEPS chunk (assets.h). Since API 1.1. */
+/** The game's own assets and the shared ones it names (assets.h). */
 typedef struct
 {
     const Font *(*GetFont)(const char *Identifier);
     const Sound_TypeDef *(*GetSound)(const char *Identifier);
     const Mixer_SoundTypeDef *(*GetSample)(const char *Identifier);
     const void *(*GetData)(const char *Identifier, uint32_t *Size);
+    const Render_SpriteTypeDef *(*GetSprite)(const char *Identifier);
 } GameAPI_AssetsTypeDef;
 
-/** Messages to and from a computer over USB (stream.h). Since API 1.1. */
+/** Messages to and from a computer over USB (stream.h). */
 typedef struct
 {
     bool (*Open)(void);
@@ -264,11 +251,8 @@ typedef struct
     const GameAPI_MusicTypeDef *Music;
     const GameAPI_SaveTypeDef *Save;
     const GameAPI_DisplayTypeDef *Display;
-    const GameAPI_FontsTypeDef *Fonts;
     const GameAPI_SystemTypeDef *System;
     const GameAPI_SettingsTypeDef *Settings;
-
-    /* API 1.1 */
     const GameAPI_AssetsTypeDef *Assets;
     const GameAPI_StreamTypeDef *Stream;
 } GameAPI_TypeDef;

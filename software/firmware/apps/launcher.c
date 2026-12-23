@@ -17,13 +17,14 @@
 #include "launcher.h"
 
 #include "app_manager.h"
-#include "avenir_next_demi_usolder.h"
+#include "system_font_title.h"
 #include "controls.h"
 #include "display.h"
-#include "open_sans.h"
-#include "open_sans_bold.h"
+#include "system_font.h"
+#include "system_font_bold.h"
 #include "render.h"
 #include "system.h"
+#include "usb_drive.h"
 
 #include <limits.h>
 #include <stdbool.h>
@@ -146,6 +147,9 @@ static bool Launcher_Paused;
 
 static uint32_t Launcher_ClampUnsigned(uint32_t Value, uint32_t Minimum, uint32_t Maximum);
 
+/* Holding primary this long erases a drive that can't be read. */
+#define LAUNCHER_ERASE_HOLD_MS              (5000U)
+
 static void Launcher_DrawMenuScreen(Render_TargetTypeDef *Target, Launcher_ScreenContentTypeDef Content);
 static void Launcher_DrawScreenTab(Render_TargetTypeDef *Target, int16_t X, uint16_t Width, const char *Label, uint8_t CoverColour);
 static void Launcher_DrawBrandName(Render_TargetTypeDef *Target);
@@ -204,7 +208,7 @@ static uint32_t Launcher_EaseInOut(uint32_t Elapsed, uint32_t Duration, uint32_t
 
 static void Launcher_DrawScreenTab(Render_TargetTypeDef *Target, int16_t X, uint16_t Width, const char *Label, uint8_t CoverColour)
 {
-    const uint16_t LabelWidth = Render_TextWidth(&OpenSansBold20, Label);
+    const uint16_t LabelWidth = Render_TextWidth(&SystemFontBold20, Label);
     const int16_t LabelX = (int16_t)(X + (((int16_t)Width - (int16_t)LabelWidth) / 2));
     const Render_PointTypeDef BezelPoints[] = {
         { X, LAUNCHER_SCREEN_TAB_Y },
@@ -221,32 +225,32 @@ static void Launcher_DrawScreenTab(Render_TargetTypeDef *Target, int16_t X, uint
 
     (void)Render_DrawPolygon(Target, BezelPoints, (uint8_t)(sizeof(BezelPoints) / sizeof(BezelPoints[0])), COLOUR_BEZEL_DARK);
     (void)Render_DrawPolygon(Target, CoverPoints, (uint8_t)(sizeof(CoverPoints) / sizeof(CoverPoints[0])), CoverColour);
-    Render_DrawText(Target, &OpenSansBold20, Label, LabelX, LAUNCHER_SCREEN_TAB_LABEL_Y, COLOUR_BLACK);
+    Render_DrawText(Target, &SystemFontBold20, Label, LabelX, LAUNCHER_SCREEN_TAB_LABEL_Y, COLOUR_BLACK);
 }
 
 static void Launcher_DrawBrandName(Render_TargetTypeDef *Target)
 {
     static const char BrandNameFirstLetter[] = "u";
     static const char BrandNameRest[] = "Solder";
-    const uint16_t BrandWidth = Render_TextWidth(&OpenSansBold28, BrandNameFirstLetter) + Render_TextWidth(&OpenSansBold28, BrandNameRest);
+    const uint16_t BrandWidth = Render_TextWidth(&SystemFontBold28, BrandNameFirstLetter) + Render_TextWidth(&SystemFontBold28, BrandNameRest);
     const int16_t BrandFirstLetterX = (int16_t)(((int16_t)RENDER_WIDTH - (int16_t)BrandWidth) / 2);
-    const int16_t BrandRestX = BrandFirstLetterX + Render_TextWidth(&OpenSansBold28, BrandNameFirstLetter);
+    const int16_t BrandRestX = BrandFirstLetterX + Render_TextWidth(&SystemFontBold28, BrandNameFirstLetter);
 
-    Render_DrawText(Target, &OpenSansBold28, BrandNameFirstLetter, BrandFirstLetterX, LAUNCHER_BRAND_TEXT_Y, COLOUR_USOLDER_BLUE);
-    Render_DrawText(Target, &OpenSansBold28, BrandNameRest, BrandRestX, LAUNCHER_BRAND_TEXT_Y, COLOUR_BLACK);
+    Render_DrawText(Target, &SystemFontBold28, BrandNameFirstLetter, BrandFirstLetterX, LAUNCHER_BRAND_TEXT_Y, COLOUR_USOLDER_BLUE);
+    Render_DrawText(Target, &SystemFontBold28, BrandNameRest, BrandRestX, LAUNCHER_BRAND_TEXT_Y, COLOUR_BLACK);
 }
 
 static void Launcher_DrawStartupBrandName(Render_TargetTypeDef *Target)
 {
     static const char BrandNameFirstLetter[] = "u";
     static const char BrandNameRest[] = "Solder";
-    const uint16_t FirstLetterWidth = Render_TextWidth(&AvenirNextDemi125, BrandNameFirstLetter);
-    const uint16_t BrandWidth = FirstLetterWidth + Render_TextWidth(&AvenirNextDemi125, BrandNameRest);
+    const uint16_t FirstLetterWidth = Render_TextWidth(&SystemFontTitle125, BrandNameFirstLetter);
+    const uint16_t BrandWidth = FirstLetterWidth + Render_TextWidth(&SystemFontTitle125, BrandNameRest);
     const int16_t BrandFirstLetterX = (int16_t)(((int16_t)RENDER_WIDTH - (int16_t)BrandWidth) / 2);
     const int16_t BrandRestX = BrandFirstLetterX + (int16_t)FirstLetterWidth;
 
-    Render_DrawText(Target, &AvenirNextDemi125, BrandNameFirstLetter, BrandFirstLetterX, LAUNCHER_STARTUP_BRAND_TEXT_Y, COLOUR_USOLDER_BLUE);
-    Render_DrawText(Target, &AvenirNextDemi125, BrandNameRest, BrandRestX, LAUNCHER_STARTUP_BRAND_TEXT_Y, COLOUR_USOLDER_NAVY);
+    Render_DrawText(Target, &SystemFontTitle125, BrandNameFirstLetter, BrandFirstLetterX, LAUNCHER_STARTUP_BRAND_TEXT_Y, COLOUR_USOLDER_BLUE);
+    Render_DrawText(Target, &SystemFontTitle125, BrandNameRest, BrandRestX, LAUNCHER_STARTUP_BRAND_TEXT_Y, COLOUR_USOLDER_NAVY);
 }
 
 static void Launcher_DrawBatteryVoltage(Render_TargetTypeDef *Target)
@@ -328,7 +332,7 @@ static void Launcher_DrawBatteryVoltage(Render_TargetTypeDef *Target)
         TextColour = COLOUR_RED;
     }
 
-    TextWidth = Render_TextWidth(&OpenSansBold20, BatteryText);
+    TextWidth = Render_TextWidth(&SystemFontBold20, BatteryText);
     TextX = (int16_t)(LAUNCHER_BATTERY_DISPLAY_X + (((int16_t)LAUNCHER_BATTERY_DISPLAY_WIDTH - (int16_t)TextWidth) / 2));
 
     Render_FillRect(Target, &BatteryBezel, COLOUR_BEZEL_DARK);
@@ -337,7 +341,7 @@ static void Launcher_DrawBatteryVoltage(Render_TargetTypeDef *Target)
     Render_FillRect(Target, &BatteryBezelBottomShadow, COLOUR_NEAR_BLACK);
     Render_FillRect(Target, &BatteryBezelRightShadow, COLOUR_NEAR_BLACK);
     Render_FillRect(Target, &BatteryDisplay, COLOUR_BLACK);
-    Render_DrawText(Target, &OpenSansBold20, BatteryText, TextX, LAUNCHER_SCREEN_TAB_LABEL_Y, TextColour);
+    Render_DrawText(Target, &SystemFontBold20, BatteryText, TextX, LAUNCHER_SCREEN_TAB_LABEL_Y, TextColour);
 }
 
 static void Launcher_Reset(void)
@@ -440,6 +444,16 @@ static void Launcher_UpdateChannel(void)
  */
 static void Launcher_UpdateButtons(void)
 {
+    /* Only a deliberate hold erases a drive that can't be read; letting go before leaves it as it is. */
+    if((Launcher_State.Phase == LAUNCHER_PHASE_MENU) && (NUM_APPS == 0U) &&
+       (USBDrive_GetState() == USB_DRIVE_STATE_UNREADABLE) && Controls_IsDown(CONTROLS_PRIMARY) &&
+       (Controls_HeldMilliseconds(CONTROLS_PRIMARY) >= LAUNCHER_ERASE_HOLD_MS))
+    {
+        Controls_IgnoreHeldButtons();
+        (void)USBDrive_EraseUnreadable();
+        return;
+    }
+
     if((Launcher_State.Phase != LAUNCHER_PHASE_MENU) || (NUM_APPS == 0U))
     {
         return;
@@ -557,6 +571,46 @@ static bool Launcher_SetSplashPalette(uint16_t ApplicationIndex)
     return true;
 }
 
+/* Instead of "No games yet" when the drive couldn't be used (usb_drive.h). */
+static void Launcher_DrawDriveProblem(Render_TargetTypeDef *Target, int16_t CentreX)
+{
+    switch(USBDrive_GetState())
+    {
+        case USB_DRIVE_STATE_UNREADABLE:
+        {
+            const uint32_t Held = Controls_IsDown(CONTROLS_PRIMARY) ? Controls_HeldMilliseconds(CONTROLS_PRIMARY) : 0U;
+            const uint16_t BarWidth = 320U;
+            const Render_RectTypeDef Bar = { (int16_t)(CentreX - (int16_t)(BarWidth / 2U)), 360, BarWidth, 12U };
+            Render_RectTypeDef Done = Bar;
+
+            Render_DrawTextAligned(Target, &SystemFontBold36, "Drive can't be read", CentreX, 150, RENDER_ALIGN_CENTRE, COLOUR_WHITE);
+            Render_DrawTextAligned(Target, &SystemFontBold20, "The games on it can't be used.", CentreX, 220, RENDER_ALIGN_CENTRE, COLOUR_LIGHT_GREY);
+            Render_DrawTextAligned(Target, &SystemFontBold20, "To erase it and start again, hold", CentreX, 270, RENDER_ALIGN_CENTRE, COLOUR_LIGHT_GREY);
+            Render_DrawTextAligned(Target, &SystemFontBold20, "the red button for 5 seconds.", CentreX, 300, RENDER_ALIGN_CENTRE, COLOUR_LIGHT_GREY);
+
+            if(Held != 0U)
+            {
+                Done.Width = (uint16_t)((BarWidth * ((Held < LAUNCHER_ERASE_HOLD_MS) ? Held : LAUNCHER_ERASE_HOLD_MS)) / LAUNCHER_ERASE_HOLD_MS);
+                Render_DrawRect(Target, Bar.X, Bar.Y, Bar.Width, Bar.Height, 1U, COLOUR_LIGHT_GREY);
+                Render_FillRect(Target, &Done, COLOUR_RED);
+            }
+            break;
+        }
+
+        case USB_DRIVE_STATE_LEFT_OUT:
+            Render_DrawTextAligned(Target, &SystemFontBold36, "Drive left out", CentreX, 150, RENDER_ALIGN_CENTRE, COLOUR_WHITE);
+            Render_DrawTextAligned(Target, &SystemFontBold20, "DualSlide restarted after a fault", CentreX, 230, RENDER_ALIGN_CENTRE, COLOUR_LIGHT_GREY);
+            Render_DrawTextAligned(Target, &SystemFontBold20, "and started without its drive.", CentreX, 260, RENDER_ALIGN_CENTRE, COLOUR_LIGHT_GREY);
+            Render_DrawTextAligned(Target, &SystemFontBold20, "Turn it off and on to try again.", CentreX, 300, RENDER_ALIGN_CENTRE, COLOUR_LIGHT_GREY);
+            break;
+
+        default:
+            Render_DrawTextAligned(Target, &SystemFontBold36, "Drive not working", CentreX, 160, RENDER_ALIGN_CENTRE, COLOUR_WHITE);
+            Render_DrawTextAligned(Target, &SystemFontBold20, "Turn DualSlide off and on again.", CentreX, 240, RENDER_ALIGN_CENTRE, COLOUR_LIGHT_GREY);
+            break;
+    }
+}
+
 /* Shown in the screen opening when no games are installed. */
 static void Launcher_DrawNoGames(Render_TargetTypeDef *Target)
 {
@@ -569,9 +623,16 @@ static void Launcher_DrawNoGames(Render_TargetTypeDef *Target)
     const int16_t CentreX = (int16_t)(LAUNCHER_SCREEN_OPENING_X + (int16_t)(LAUNCHER_SCREEN_OPENING_WIDTH / 2U));
 
     Render_FillRect(Target, &ScreenOpening, COLOUR_NEAR_BLACK);
-    Render_DrawTextAligned(Target, &OpenSansBold36, "No games yet", CentreX, 160, RENDER_ALIGN_CENTRE, COLOUR_WHITE);
-    Render_DrawTextAligned(Target, &OpenSansBold20, "Connect DualSlide to a computer and copy", CentreX, 240, RENDER_ALIGN_CENTRE, COLOUR_LIGHT_GREY);
-    Render_DrawTextAligned(Target, &OpenSansBold20, "games onto the DUALSLIDE drive.", CentreX, 270, RENDER_ALIGN_CENTRE, COLOUR_LIGHT_GREY);
+
+    if(USBDrive_GetState() != USB_DRIVE_STATE_READY)
+    {
+        Launcher_DrawDriveProblem(Target, CentreX);
+        return;
+    }
+
+    Render_DrawTextAligned(Target, &SystemFontBold36, "No games yet", CentreX, 160, RENDER_ALIGN_CENTRE, COLOUR_WHITE);
+    Render_DrawTextAligned(Target, &SystemFontBold20, "Connect DualSlide to a computer and copy", CentreX, 240, RENDER_ALIGN_CENTRE, COLOUR_LIGHT_GREY);
+    Render_DrawTextAligned(Target, &SystemFontBold20, "games onto the DUALSLIDE drive.", CentreX, 270, RENDER_ALIGN_CENTRE, COLOUR_LIGHT_GREY);
 }
 
 static void Launcher_DrawSelectedApplicationSplash(Render_TargetTypeDef *Target)
@@ -668,7 +729,7 @@ static void Launcher_DrawMenuOsd(Render_TargetTypeDef *Target)
 
     Channel[3] = (char)('1' + (Launcher_State.TunedApplication % 9));
     Channel[4] = '\0';
-    Launcher_DrawOsdText(Target, &OpenSansBold36, Channel, 84, 72, COLOUR_GREEN);
+    Launcher_DrawOsdText(Target, &SystemFontBold36, Channel, 84, 72, COLOUR_GREEN);
 }
 
 static void Launcher_DrawMenuScreen(Render_TargetTypeDef *Target, Launcher_ScreenContentTypeDef Content)

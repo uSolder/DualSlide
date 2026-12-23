@@ -6,6 +6,7 @@
 #include "stm32h7xx.h"
 
 #include "adc.h"
+#include "chip.h"
 #include "audio_stream.h"
 #include "display_controller.h"
 #include "gpio.h"
@@ -14,11 +15,43 @@
 
 #include "stm32h7a3_defs.h"
 
+/*
+ * Fault restarts since the firmware last ran well, in memory that neither the
+ * bootloader nor start-up clears. The pair guards against leftover memory.
+ */
+#define IT_FAULT_RECORD_MARK                (0xFA0175EDUL)
+
+static volatile uint32_t IT_FaultRecord[2] __attribute__((section(".noinit")));
+
+uint32_t Chip_GetFaultRestarts(void)
+{
+    return (IT_FaultRecord[0] == (IT_FAULT_RECORD_MARK ^ IT_FaultRecord[1])) ? IT_FaultRecord[1] : 0U;
+}
+
+void Chip_ClearFaultRestarts(void)
+{
+    IT_FaultRecord[1] = 0U;
+    IT_FaultRecord[0] = IT_FAULT_RECORD_MARK;
+}
+
 /**
- * @brief Halt execution when an unexpected interrupt occurs.
+ * @brief An unexpected fault or interrupt. With a debugger attached, stop
+ *        there to be looked at; otherwise count it and restart. A plain
+ *        restart: on battery the DualSlide comes back off, and on USB power
+ *        it comes back in standby (system.h leaves the drive out after a few).
  */
 static void IT_UnhandledInterrupt(void)
 {
+    if((CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk) == 0U)
+    {
+        const uint32_t Count = Chip_GetFaultRestarts();
+        const uint32_t Next = (Count < UINT32_MAX) ? (Count + 1U) : Count;
+
+        IT_FaultRecord[1] = Next;
+        IT_FaultRecord[0] = IT_FAULT_RECORD_MARK ^ Next;
+        NVIC_SystemReset();
+    }
+
     for(;;)
     {
         __BKPT(0);

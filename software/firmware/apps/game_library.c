@@ -7,8 +7,8 @@
 
 #include "app_manager.h"
 #include "game_loader.h"
-#include "open_sans.h"
-#include "open_sans_bold.h"
+#include "system_font.h"
+#include "system_font_bold.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -179,6 +179,18 @@ static uint32_t GameLibrary_WrapText(const Font *FontAsset, const char *Text, ch
             Length = LastBreak;
         }
 
+        /* A word too long for the card is cut, but never inside a UTF-8 character. */
+        while((Length > 1U) && (((uint8_t)Text[Length] & 0xC0U) == 0x80U))
+        {
+            Length--;
+        }
+
+        /* Always move on, so a line is never empty for ever. */
+        if(Length == 0U)
+        {
+            Length = 1U;
+        }
+
         Line[Length] = '\0';
         Text += Length;
 
@@ -289,15 +301,15 @@ void GameLibrary_DrawProblem(const GameLibrary_GameTypeDef *Game, Render_TargetT
         (void)Render_FormatText(NameLine, sizeof(NameLine), "%s", Game->Summary.Info.Name);
     }
 
-    Render_DrawTextAligned(Target, &OpenSans20, NameLine, CentreX, (int16_t)(APP_MANAGER_SPLASH_SCREEN_Y + 70), RENDER_ALIGN_CENTRE, RENDER_LIGHT_GREY);
-    Render_DrawTextAligned(Target, &OpenSansBold36, Title, CentreX, (int16_t)(APP_MANAGER_SPLASH_SCREEN_Y + 120), RENDER_ALIGN_CENTRE, RENDER_WHITE);
+    Render_DrawTextAligned(Target, &SystemFont20, NameLine, CentreX, (int16_t)(APP_MANAGER_SPLASH_SCREEN_Y + 70), RENDER_ALIGN_CENTRE, RENDER_LIGHT_GREY);
+    Render_DrawTextAligned(Target, &SystemFontBold36, Title, CentreX, (int16_t)(APP_MANAGER_SPLASH_SCREEN_Y + 120), RENDER_ALIGN_CENTRE, RENDER_WHITE);
 
-    LineCount = GameLibrary_WrapText(&OpenSans20, Detail, Lines, GAME_LIBRARY_CARD_MAX_LINES);
+    LineCount = GameLibrary_WrapText(&SystemFont20, Detail, Lines, GAME_LIBRARY_CARD_MAX_LINES);
     Y = (int16_t)(APP_MANAGER_SPLASH_SCREEN_Y + 190);
 
     for(Index = 0U; Index < LineCount; Index++)
     {
-        Render_DrawTextAligned(Target, &OpenSans20, Lines[Index], CentreX, Y, RENDER_ALIGN_CENTRE, RENDER_WHITE);
+        Render_DrawTextAligned(Target, &SystemFont20, Lines[Index], CentreX, Y, RENDER_ALIGN_CENTRE, RENDER_WHITE);
         Y = (int16_t)(Y + GAME_LIBRARY_CARD_LINE_HEIGHT);
     }
 }

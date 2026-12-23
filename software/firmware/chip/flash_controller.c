@@ -47,6 +47,12 @@
 #define FLASH_CONTROLLER_OPERATION_TIMEOUT_CYCLES          (100000000UL)
 #define FLASH_CONTROLLER_CACHE_LINE_BYTES                  (32UL)
 #define FLASH_CONTROLLER_SCB_DCIMVAC_ADDRESS               ((uintptr_t)0xE000EF5CUL)
+#define FLASH_CONTROLLER_ECC_FLAGS                         (FLASH_CONTROLLER_STATUS_SINGLE_ECC_ERROR | FLASH_CONTROLLER_STATUS_DOUBLE_ECC_ERROR)
+/* Bytes read with interrupts held off at once; longer reads are split. */
+#define FLASH_CONTROLLER_GUARDED_CHUNK_BYTES               (1024UL)
+
+/* A single-bit error was corrected since FlashController_TakeCorrectedError() last looked. */
+static volatile bool FlashController_CorrectedError;
 
 /* -------------------------------------------------------------------------- */
 /* Private functions                                                          */
@@ -177,6 +183,79 @@ static void FlashController_ClearStatus(uintptr_t Address)
     *FlashController_GetClearControlRegister(Address) = FLASH_CONTROLLER_STATUS_CLEAR_MASK;
 }
 
+/*
+ * Copies (or compares) Flash with data bus faults ignored. A Flash word whose
+ * programming or erasing was cut short by a power loss can hold a double ECC
+ * error, and reading it is a bus fault. CCR.BFHFNMIGN with FAULTMASK raised
+ * makes such a load return without faulting (Armv7-M); the Flash status then
+ * says whether the bytes are good. A corrected single-bit error is not a
+ * failure, but it is noted for FlashController_TakeCorrectedError().
+ */
+static FlashController_ResultTypeDef FlashController_GuardedAccess(uintptr_t Address, void *Data, const void *Expected, size_t Size)
+{
+    bool Different = false;
+    bool DoubleError = false;
+
+    while(Size != 0U)
+    {
+        const size_t Chunk = (Size > FLASH_CONTROLLER_GUARDED_CHUNK_BYTES) ? FLASH_CONTROLLER_GUARDED_CHUNK_BYTES : Size;
+        const uint32_t FaultMask = __get_FAULTMASK();
+        const uint32_t Control = SCB->CCR;
+        uint32_t Status;
+        uint32_t BusFault;
+
+        FLASH->CCR1 = FLASH_CONTROLLER_ECC_FLAGS;
+        FLASH->CCR2 = FLASH_CONTROLLER_ECC_FLAGS;
+        SCB->CFSR = SCB_CFSR_BUSFAULTSR_Msk;
+        __set_FAULTMASK(1U);
+        SCB->CCR = Control | SCB_CCR_BFHFNMIGN_Msk;
+        __DSB();
+        __ISB();
+
+        if(Expected != NULL)
+        {
+            Different = Different || (memcmp((const void *)Address, Expected, Chunk) != 0);
+        }
+        else
+        {
+            memcpy(Data, (const void *)Address, Chunk);
+        }
+
+        __DSB();
+        SCB->CCR = Control;
+        __DSB();
+        __ISB();
+        __set_FAULTMASK(FaultMask);
+
+        Status = FLASH->SR1 | FLASH->SR2;
+        BusFault = SCB->CFSR & SCB_CFSR_BUSFAULTSR_Msk;
+        FLASH->CCR1 = FLASH_CONTROLLER_ECC_FLAGS;
+        FLASH->CCR2 = FLASH_CONTROLLER_ECC_FLAGS;
+        SCB->CFSR = BusFault;
+
+        if(((Status & FLASH_CONTROLLER_STATUS_DOUBLE_ECC_ERROR) != 0U) || (BusFault != 0U))
+        {
+            DoubleError = true;
+        }
+        else if((Status & FLASH_CONTROLLER_STATUS_SINGLE_ECC_ERROR) != 0U)
+        {
+            FlashController_CorrectedError = true;
+        }
+
+        Address += Chunk;
+        Size -= Chunk;
+        Data = (Data != NULL) ? (uint8_t *)Data + Chunk : NULL;
+        Expected = (Expected != NULL) ? (const uint8_t *)Expected + Chunk : NULL;
+    }
+
+    if(DoubleError)
+    {
+        return FLASH_CONTROLLER_RESULT_IO_ERROR;
+    }
+
+    return Different ? FLASH_CONTROLLER_RESULT_VERIFY_ERROR : FLASH_CONTROLLER_RESULT_OK;
+}
+
 static FlashController_ResultTypeDef FlashController_ProgramFlashWord(uintptr_t Address, const uint8_t *Data)
 {
     volatile uint32_t *ControlRegister = FlashController_GetControlRegister(Address);
@@ -251,8 +330,7 @@ FlashController_ResultTypeDef FlashController_Read(const FlashController_HandleT
         return FLASH_CONTROLLER_RESULT_NOT_INITIALIZED;
     }
     FlashController_InvalidateDataCache(Address, Size);
-    memcpy(Data, (const void *)Address, Size);
-    return FLASH_CONTROLLER_RESULT_OK;
+    return FlashController_GuardedAccess(Address, Data, NULL, Size);
 }
 
 FlashController_ResultTypeDef FlashController_Program(FlashController_HandleTypeDef *Controller, uintptr_t Address, const void *Data, size_t Size)
@@ -354,7 +432,15 @@ FlashController_ResultTypeDef FlashController_Verify(const FlashController_Handl
         return FLASH_CONTROLLER_RESULT_NOT_INITIALIZED;
     }
     FlashController_InvalidateDataCache(Address, Size);
-    return memcmp((const void *)Address, Data, Size) == 0 ? FLASH_CONTROLLER_RESULT_OK : FLASH_CONTROLLER_RESULT_VERIFY_ERROR;
+    return FlashController_GuardedAccess(Address, NULL, Data, Size);
+}
+
+bool FlashController_TakeCorrectedError(void)
+{
+    const bool Corrected = FlashController_CorrectedError;
+
+    FlashController_CorrectedError = false;
+    return Corrected;
 }
 
 bool FlashController_IsBusy(const FlashController_HandleTypeDef *Controller)

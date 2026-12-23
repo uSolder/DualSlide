@@ -1,9 +1,12 @@
 /**
  * @file disk.c
- * @brief Game disk in the internal Flash of Bank 2.
+ * @brief Game disk in the internal Flash, in two parts.
  *
- * The disk region (DISK in the linker script) is divided into Flash sectors.
- * The first two are map sectors; the rest are data sectors. The disk is
+ * The disk is two regions of Flash sectors (DISK_1 and DISK_2 in the linker
+ * script, update/flash_layout.h), numbered as one list: DISK_1's sectors,
+ * then DISK_2's. The first two are map sectors; the rest are data sectors.
+ * DISK_1 is in Bank 2, so the map sectors, written at every flush, are away
+ * from the code running from Bank 1. The disk is
  * divided into groups of one Flash sector each, and one data sector more
  * than there are groups is kept, so a free sector always exists.
  *
@@ -16,6 +19,16 @@
  * sector in order. When the active map sector is full, the current map is
  * written to the other map sector, whose header is programmed last with a
  * higher generation, and that sector becomes active.
+ *
+ * A power cut while a Flash word is programmed or a sector erased can leave
+ * words that can't be read (a double ECC error, reported by
+ * FlashController_Read() rather than faulting). Replay skips any word it
+ * can't read or that isn't a whole record, and goes on to the end of the
+ * sector, so a damaged word never hides newer records. After a start, new
+ * records go one word past the last word used: a word cut short can read as
+ * erased, and is never programmed again. A map whose header can't be read is
+ * not used; if neither can be, the disk is left alone (DISK_STATUS_UNREADABLE)
+ * rather than started empty over what it holds.
  *
  * Writes go to a one-group RAM cache, which is flushed when a write moves to
  * another group, when writing pauses, or on Disk_Flush().
@@ -36,7 +49,7 @@
 /* -------------------------------------------------------------------------- */
 
 #define DISK_MAP_SECTOR_COUNT               (2U)
-#define DISK_MAX_SECTORS                    (64U)
+#define DISK_MAX_SECTORS                    (96U)
 #define DISK_MAX_GROUPS                     (DISK_MAX_SECTORS - DISK_MAP_SECTOR_COUNT - 1U)
 #define DISK_MAX_SECTOR_SIZE                (8192U)
 #define DISK_UNMAPPED                       (0xFFU)
@@ -73,6 +86,7 @@ typedef struct
 
 _Static_assert(sizeof(Disk_HeaderTypeDef) == 16U, "Map header must be one Flash word");
 _Static_assert(sizeof(Disk_RecordTypeDef) == 16U, "Map record must be one Flash word");
+_Static_assert(DISK_MAX_SECTORS < DISK_UNMAPPED, "Data sectors are numbered in a byte");
 
 /* -------------------------------------------------------------------------- */
 /* Private data                                                               */
@@ -80,12 +94,31 @@ _Static_assert(sizeof(Disk_RecordTypeDef) == 16U, "Map record must be one Flash 
 
 extern uint8_t __disk_flash_start__;
 extern uint8_t __disk_flash_end__;
+extern uint8_t __disk_flash_2_start__;
+extern uint8_t __disk_flash_2_end__;
 
 static FlashController_HandleTypeDef Disk_Flash;
 static bool Disk_Initialized;
+static Disk_StatusTypeDef Disk_Status = DISK_STATUS_FAILED;
 
-/* Geometry. */
-static size_t Disk_FirstSector;
+/* What a map sector's header says. */
+typedef enum
+{
+    DISK_MAP_BLANK,                         /* Erased */
+    DISK_MAP_VALID,                         /* A map of this disk */
+    DISK_MAP_OTHER_LAYOUT,                  /* A whole header for another geometry: another firmware's disk */
+    DISK_MAP_DAMAGED                        /* Unreadable, or not a whole header */
+} Disk_MapStateTypeDef;
+
+/* Geometry: the two regions, each a run of Flash sectors. */
+typedef struct
+{
+    uintptr_t Address;                      /* Of its first sector */
+    size_t FirstFlashSector;
+    size_t SectorCount;
+} Disk_RegionTypeDef;
+
+static Disk_RegionTypeDef Disk_Regions[2];
 static size_t Disk_SectorSize;
 static uint32_t Disk_DataSectorCount;
 static uint32_t Disk_GroupCount;
@@ -103,6 +136,8 @@ static uint8_t Disk_Cache[DISK_MAX_SECTOR_SIZE] __attribute__((aligned(4)));
 static uint32_t Disk_CacheGroup;
 static bool Disk_CacheValid;
 static bool Disk_CacheDirty;
+
+static Disk_WriteObserverTypeDef Disk_WriteObserver;
 static uint32_t Disk_LastWriteMilliseconds;
 
 /* -------------------------------------------------------------------------- */
@@ -129,9 +164,23 @@ static uint32_t Disk_CalculateCrc(const void *Data, size_t Size)
     return ~CRC;
 }
 
+/* Which region holds a disk sector, and the sector's place in it. */
+static const Disk_RegionTypeDef *Disk_FindSector(uint32_t *Sector)
+{
+    if(*Sector < Disk_Regions[0].SectorCount)
+    {
+        return &Disk_Regions[0];
+    }
+
+    *Sector -= (uint32_t)Disk_Regions[0].SectorCount;
+    return &Disk_Regions[1];
+}
+
 static uintptr_t Disk_GetSectorAddress(uint32_t Sector)
 {
-    return (uintptr_t)&__disk_flash_start__ + ((uintptr_t)Sector * Disk_SectorSize);
+    const Disk_RegionTypeDef *Region = Disk_FindSector(&Sector);
+
+    return Region->Address + ((uintptr_t)Sector * Disk_SectorSize);
 }
 
 static uintptr_t Disk_GetDataSectorAddress(uint32_t DataSector)
@@ -141,7 +190,9 @@ static uintptr_t Disk_GetDataSectorAddress(uint32_t DataSector)
 
 static bool Disk_EraseSector(uint32_t Sector)
 {
-    return FlashController_EraseSector(&Disk_Flash, Disk_FirstSector + Sector) == FLASH_CONTROLLER_RESULT_OK;
+    const Disk_RegionTypeDef *Region = Disk_FindSector(&Sector);
+
+    return FlashController_EraseSector(&Disk_Flash, Region->FirstFlashSector + Sector) == FLASH_CONTROLLER_RESULT_OK;
 }
 
 static uint32_t Disk_GetGeometry(void)
@@ -277,53 +328,104 @@ static bool Disk_CreateMap(void)
     return true;
 }
 
-/* Replays the records of the active map sector. */
+static Disk_MapStateTypeDef Disk_ReadHeader(uint32_t MapSector, Disk_HeaderTypeDef *Header)
+{
+    if(FlashController_Read(&Disk_Flash, Disk_GetSectorAddress(MapSector), Header, sizeof(*Header)) != FLASH_CONTROLLER_RESULT_OK)
+    {
+        return DISK_MAP_DAMAGED;
+    }
+
+    if(Disk_IsWordErased(Header))
+    {
+        return DISK_MAP_BLANK;
+    }
+
+    if((Header->Magic == DISK_HEADER_MAGIC) && (Header->CRC == Disk_CalculateCrc(Header, offsetof(Disk_HeaderTypeDef, CRC))))
+    {
+        return Disk_IsHeaderValid(Header) ? DISK_MAP_VALID : DISK_MAP_OTHER_LAYOUT;
+    }
+
+    return DISK_MAP_DAMAGED;
+}
+
+/* Group -> data sector, forgetting any other group still mapped there: its own newer record was lost. */
+static void Disk_ApplyRecord(uint32_t Group, uint32_t DataSector)
+{
+    uint32_t Other;
+
+    for(Other = 0U; Other < Disk_GroupCount; Other++)
+    {
+        if((Other != Group) && (Disk_Map[Other] == DataSector))
+        {
+            Disk_Map[Other] = DISK_UNMAPPED;
+        }
+    }
+
+    Disk_Map[Group] = (uint8_t)DataSector;
+}
+
+/* Replays the records of the active map sector; false with Disk_Status set when there is no map to use. */
 static bool Disk_LoadMap(void)
 {
     Disk_HeaderTypeDef Headers[DISK_MAP_SECTOR_COUNT];
-    bool Valid[DISK_MAP_SECTOR_COUNT];
+    Disk_MapStateTypeDef States[DISK_MAP_SECTOR_COUNT];
     Disk_RecordTypeDef Record;
     uint32_t MapSector;
     size_t Offset;
+    size_t LastUsed = 0U;
 
     for(MapSector = 0U; MapSector < DISK_MAP_SECTOR_COUNT; MapSector++)
     {
-        Valid[MapSector] = (FlashController_Read(&Disk_Flash, Disk_GetSectorAddress(MapSector), &Headers[MapSector], sizeof(Headers[MapSector])) == FLASH_CONTROLLER_RESULT_OK) &&
-                           Disk_IsHeaderValid(&Headers[MapSector]);
+        States[MapSector] = Disk_ReadHeader(MapSector, &Headers[MapSector]);
     }
 
-    if(!Valid[0] && !Valid[1])
+    if((States[0] != DISK_MAP_VALID) && (States[1] != DISK_MAP_VALID))
     {
-        return Disk_CreateMap();
+        /* Never used, or another layout's: start empty. Anything else may still hold games. */
+        if(((States[0] == DISK_MAP_BLANK) || (States[0] == DISK_MAP_OTHER_LAYOUT)) &&
+           ((States[1] == DISK_MAP_BLANK) || (States[1] == DISK_MAP_OTHER_LAYOUT)))
+        {
+            Disk_Status = Disk_CreateMap() ? DISK_STATUS_NEW : DISK_STATUS_FAILED;
+            return Disk_Status == DISK_STATUS_NEW;
+        }
+
+        Disk_Status = DISK_STATUS_UNREADABLE;
+        return false;
     }
 
-    Disk_ActiveMapSector = (Valid[0] && (!Valid[1] || (Headers[0].Generation >= Headers[1].Generation))) ? 0U : 1U;
+    Disk_ActiveMapSector = ((States[0] == DISK_MAP_VALID) && ((States[1] != DISK_MAP_VALID) || (Headers[0].Generation >= Headers[1].Generation))) ? 0U : 1U;
     Disk_Generation = Headers[Disk_ActiveMapSector].Generation;
 
     memset(Disk_Map, DISK_UNMAPPED, sizeof(Disk_Map));
 
-    for(Offset = sizeof(Disk_HeaderTypeDef); Offset < Disk_SectorSize; Offset += sizeof(Record))
+    for(Offset = sizeof(Disk_HeaderTypeDef); (Offset + sizeof(Record)) <= Disk_SectorSize; Offset += sizeof(Record))
     {
+        /* An unreadable word is skipped: later records still count. */
         if(FlashController_Read(&Disk_Flash, Disk_GetSectorAddress(Disk_ActiveMapSector) + Offset, &Record, sizeof(Record)) != FLASH_CONTROLLER_RESULT_OK)
         {
-            return false;
+            LastUsed = Offset;
+            continue;
         }
 
         if(Disk_IsWordErased(&Record))
         {
-            break;
+            continue;
         }
 
-        /* A record cut short by a power loss fails its CRC and is skipped. */
+        LastUsed = Offset;
+
+        /* A record cut short fails its CRC and is skipped too. */
         if((Record.Magic == DISK_RECORD_MAGIC) &&
            (Record.CRC == Disk_CalculateCrc(&Record, offsetof(Disk_RecordTypeDef, CRC))) &&
            (Record.Group < Disk_GroupCount) && (Record.DataSector < Disk_DataSectorCount))
         {
-            Disk_Map[Record.Group] = (uint8_t)Record.DataSector;
+            Disk_ApplyRecord(Record.Group, Record.DataSector);
         }
     }
 
-    Disk_MapWriteOffset = Offset;
+    /* One word past the last used: the word after it may be a program cut short that reads as erased. */
+    Disk_MapWriteOffset = LastUsed + (2U * sizeof(Record));
+    Disk_Status = DISK_STATUS_READY;
 
     return true;
 }
@@ -384,9 +486,15 @@ static bool Disk_FlushCache(void)
         return true;
     }
 
-    /* Rewriting what is already there costs an erase for nothing. */
+    /*
+     * Rewriting what is already there costs an erase for nothing, unless the
+     * check had to correct a bit: then the copy is moved while it is still good.
+     */
+    (void)FlashController_TakeCorrectedError();
+
     if((Disk_Map[Disk_CacheGroup] != DISK_UNMAPPED) &&
-       (FlashController_Verify(&Disk_Flash, Disk_GetDataSectorAddress(Disk_Map[Disk_CacheGroup]), Disk_Cache, Disk_SectorSize) == FLASH_CONTROLLER_RESULT_OK))
+       (FlashController_Verify(&Disk_Flash, Disk_GetDataSectorAddress(Disk_Map[Disk_CacheGroup]), Disk_Cache, Disk_SectorSize) == FLASH_CONTROLLER_RESULT_OK) &&
+       !FlashController_TakeCorrectedError())
     {
         Disk_CacheDirty = false;
         return true;
@@ -448,6 +556,46 @@ static bool Disk_SelectCacheGroup(uint32_t Group, bool Load)
     return true;
 }
 
+/*
+ * Fills in a region from its addresses: it must be a run of whole Flash
+ * sectors, all the disk's sector size.
+ */
+static bool Disk_SetRegion(Disk_RegionTypeDef *Region, uintptr_t Start, uintptr_t End)
+{
+    FlashController_SectorInformationTypeDef Information;
+    size_t Sector;
+
+    Region->SectorCount = 0U;
+
+    for(Sector = 0U; Sector < Disk_Flash.SectorCount; Sector++)
+    {
+        if((FlashController_GetSectorInformation(&Disk_Flash, Sector, &Information) != FLASH_CONTROLLER_RESULT_OK) ||
+           (Information.StartAddress < Start) || (Information.StartAddress >= End))
+        {
+            continue;
+        }
+
+        if((Information.SizeBytes == 0U) || (Information.SizeBytes > DISK_MAX_SECTOR_SIZE) ||
+           ((Disk_SectorSize != 0U) && (Information.SizeBytes != Disk_SectorSize)) ||
+           (Information.StartAddress != (Start + (Region->SectorCount * Information.SizeBytes))) ||
+           ((Region->SectorCount != 0U) && (Sector != (Region->FirstFlashSector + Region->SectorCount))))
+        {
+            return false;
+        }
+
+        if(Region->SectorCount == 0U)
+        {
+            Region->Address = Start;
+            Region->FirstFlashSector = Sector;
+        }
+
+        Disk_SectorSize = Information.SizeBytes;
+        Region->SectorCount++;
+    }
+
+    return (Region->SectorCount != 0U) && ((End - Start) == (Region->SectorCount * Disk_SectorSize));
+}
+
 static bool Disk_IsRangeValid(uint32_t Block, const void *Data, uint32_t Count)
 {
     return Disk_Initialized && (Data != NULL) && (Block < Disk_GetBlockCount()) && (Count <= (Disk_GetBlockCount() - Block));
@@ -459,47 +607,30 @@ static bool Disk_IsRangeValid(uint32_t Block, const void *Data, uint32_t Count)
 
 bool Disk_Init(void)
 {
-    FlashController_SectorInformationTypeDef Information;
-    uintptr_t Start = (uintptr_t)&__disk_flash_start__;
-    uintptr_t End = (uintptr_t)&__disk_flash_end__;
     size_t SectorCount;
-    size_t Sector;
 
     Disk_Initialized = false;
+    Disk_Status = DISK_STATUS_FAILED;
     Disk_CacheValid = false;
     Disk_CacheDirty = false;
     Disk_NextDataSector = 0U;
+    Disk_SectorSize = 0U;
 
-    if(FlashController_Init(&Disk_Flash) != FLASH_CONTROLLER_RESULT_OK)
+    if((FlashController_Init(&Disk_Flash) != FLASH_CONTROLLER_RESULT_OK) ||
+       !Disk_SetRegion(&Disk_Regions[0], (uintptr_t)&__disk_flash_start__, (uintptr_t)&__disk_flash_end__) ||
+       !Disk_SetRegion(&Disk_Regions[1], (uintptr_t)&__disk_flash_2_start__, (uintptr_t)&__disk_flash_2_end__))
     {
         return false;
     }
 
-    /* Find the Flash sector where the disk region starts. */
-    for(Sector = 0U; Sector < Disk_Flash.SectorCount; Sector++)
-    {
-        if((FlashController_GetSectorInformation(&Disk_Flash, Sector, &Information) == FLASH_CONTROLLER_RESULT_OK) &&
-           (Information.StartAddress == Start))
-        {
-            break;
-        }
-    }
+    SectorCount = Disk_Regions[0].SectorCount + Disk_Regions[1].SectorCount;
 
-    if((Sector == Disk_Flash.SectorCount) || (Information.SizeBytes > DISK_MAX_SECTOR_SIZE) ||
-       (((End - Start) % Information.SizeBytes) != 0U))
+    if((SectorCount > DISK_MAX_SECTORS) || (SectorCount < (DISK_MAP_SECTOR_COUNT + 2U)) ||
+       (Disk_Regions[0].SectorCount < DISK_MAP_SECTOR_COUNT))
     {
         return false;
     }
 
-    SectorCount = (End - Start) / Information.SizeBytes;
-
-    if((SectorCount > DISK_MAX_SECTORS) || (SectorCount < (DISK_MAP_SECTOR_COUNT + 2U)))
-    {
-        return false;
-    }
-
-    Disk_FirstSector = Sector;
-    Disk_SectorSize = Information.SizeBytes;
     Disk_DataSectorCount = (uint32_t)(SectorCount - DISK_MAP_SECTOR_COUNT);
     Disk_GroupCount = Disk_DataSectorCount - 1U;
     Disk_BlocksPerGroup = (uint32_t)(Disk_SectorSize / DISK_BLOCK_SIZE);
@@ -509,6 +640,35 @@ bool Disk_Init(void)
         return false;
     }
 
+    Disk_Initialized = true;
+
+    return true;
+}
+
+Disk_StatusTypeDef Disk_GetStatus(void)
+{
+    return Disk_Status;
+}
+
+bool Disk_Erase(void)
+{
+    /* Only once Disk_Init() has the geometry, and never under a disk in use. */
+    if(Disk_Initialized || (Disk_Status != DISK_STATUS_UNREADABLE))
+    {
+        return false;
+    }
+
+    /* The second map first: a cut before the first is made leaves a disk that is blank or still unreadable. */
+    if(!Disk_EraseSector(1U) || !Disk_CreateMap())
+    {
+        Disk_Status = DISK_STATUS_FAILED;
+        return false;
+    }
+
+    Disk_Status = DISK_STATUS_NEW;
+    Disk_CacheValid = false;
+    Disk_CacheDirty = false;
+    Disk_NextDataSector = 0U;
     Disk_Initialized = true;
 
     return true;
@@ -550,6 +710,11 @@ bool Disk_Read(uint32_t Block, void *Data, uint32_t Count)
     return true;
 }
 
+void Disk_SetWriteObserver(Disk_WriteObserverTypeDef Observer)
+{
+    Disk_WriteObserver = Observer;
+}
+
 bool Disk_Write(uint32_t Block, const void *Data, uint32_t Count)
 {
     const uint8_t *Source = Data;
@@ -557,6 +722,11 @@ bool Disk_Write(uint32_t Block, const void *Data, uint32_t Count)
     if(!Disk_IsRangeValid(Block, Data, Count))
     {
         return false;
+    }
+
+    if(Disk_WriteObserver != NULL)
+    {
+        Disk_WriteObserver(Block, Count);
     }
 
     while(Count != 0U)

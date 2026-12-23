@@ -19,6 +19,7 @@
  */
 
 #include "render.h"
+#include "render_glyphs.h"
 #include "font.h"
 
 #include <math.h>
@@ -471,6 +472,119 @@ bool Render_DrawPolygon(Render_TargetTypeDef *Target, const Render_PointTypeDef 
 /* Image drawing                                                              */
 /* -------------------------------------------------------------------------- */
 
+/*
+ * Column by column, as the frame stores columns contiguously: each column of
+ * the drawn sprite is one sprite column, read a pixel per Scale rows, and
+ * each pixel fills a run of up to Scale bytes.
+ */
+/* Every Scale fits: Width x Scale is at most 65,535 x 255, well inside int32_t. */
+_Static_assert(RENDER_SPRITE_MAX_SCALE == UINT8_MAX, "Scale is a uint8_t: every value up to 255 is drawn");
+
+/* Plain byte loops: a memset() call per run would cost more than the run. */
+__attribute__((optimize("no-tree-loop-distribute-patterns")))
+void Render_DrawSprite(Render_TargetTypeDef *Target, const Render_SpriteTypeDef *Sprite, uint16_t Frame, int16_t X, int16_t Y, uint8_t Scale, uint8_t Flip)
+{
+    int32_t Left;
+    int32_t Top;
+    int32_t Right;
+    int32_t Bottom;
+
+    if(!Render_IsTargetValid(Target) || (Sprite == NULL) || (Sprite->Pixels == NULL) || (Frame >= Sprite->FrameCount) ||
+       (Scale == 0U) || ((Sprite->BitsPerPixel != 2U) && (Sprite->BitsPerPixel != 4U) && (Sprite->BitsPerPixel != 5U)) ||
+       (Sprite->Width == 0U) || (Sprite->Height == 0U) ||
+       ((uint32_t)Sprite->RowBytes < ((((uint32_t)Sprite->Width * Sprite->BitsPerPixel) + 7U) / 8U)))
+    {
+        return;
+    }
+
+    /* The drawn rectangle, cut to the screen and the clip rectangle. */
+    Left = Render_MaxInt32((int32_t)X, Render_MaxInt32(0, (int32_t)Render_ClipRect.X));
+    Top = Render_MaxInt32((int32_t)Y, Render_MaxInt32(0, (int32_t)Render_ClipRect.Y));
+    Right = Render_MinInt32((int32_t)X + ((int32_t)Sprite->Width * (int32_t)Scale),
+                            Render_MinInt32((int32_t)RENDER_WIDTH, (int32_t)Render_ClipRect.X + (int32_t)Render_ClipRect.Width));
+    Bottom = Render_MinInt32((int32_t)Y + ((int32_t)Sprite->Height * (int32_t)Scale),
+                             Render_MinInt32((int32_t)RENDER_HEIGHT, (int32_t)Render_ClipRect.Y + (int32_t)Render_ClipRect.Height));
+
+    if((Left >= Right) || (Top >= Bottom))
+    {
+        return;
+    }
+
+    {
+        const uint32_t Bits = Sprite->BitsPerPixel;
+        const uint32_t Mask = (1U << Bits) - 1U;
+        const uint32_t Transparent = Sprite->TransparentSlot;
+        const int32_t Stride = (int32_t)Target->StridePixels;
+        const uint8_t *FramePixels = &Sprite->Pixels[(uint32_t)Frame * Sprite->Height * Sprite->RowBytes];
+        const int32_t FirstRow = (Top - (int32_t)Y) / (int32_t)Scale;
+        const int32_t FirstRun = (int32_t)Scale - ((Top - (int32_t)Y) % (int32_t)Scale);
+        const int32_t RowStep = ((Flip & RENDER_FLIP_VERTICAL) != 0U) ? -(int32_t)Sprite->RowBytes : (int32_t)Sprite->RowBytes;
+        const int32_t StartRow = ((Flip & RENDER_FLIP_VERTICAL) != 0U) ? ((int32_t)Sprite->Height - 1 - FirstRow) : FirstRow;
+        int32_t DestinationX = Left;
+
+        /* One source column at a time: each source pixel is read once and fills its block, Columns wide and
+         * Count high, column by column (columns are contiguous in memory). */
+        while(DestinationX < Right)
+        {
+            int32_t Column = (DestinationX - (int32_t)X) / (int32_t)Scale;
+            const int32_t Columns = Render_MinInt32((int32_t)X + ((Column + 1) * (int32_t)Scale), Right) - DestinationX;
+            int32_t Run = FirstRun;
+            int32_t Remaining = Bottom - Top;
+            Render_ColourIndexTypeDef *Destination = Render_PixelAddress(Target, DestinationX, Top);
+            const uint8_t *Source;
+            uint32_t FirstBit;
+            uint32_t BitShift;
+            uint32_t Next;
+
+            Column = ((Flip & RENDER_FLIP_HORIZONTAL) != 0U) ? ((int32_t)Sprite->Width - 1 - Column) : Column;
+
+            /* A row is a stream of bits: the same byte and shift for the whole column. At 5 bits a pixel may
+             * continue into the next byte, which is then still in the row (its last bit is below Width x Bits).
+             * Next is 1 only then: otherwise the same byte is read twice, so nothing past the row is ever read,
+             * and the shift and mask take only its bits. */
+            FirstBit = (uint32_t)Column * Bits;
+            BitShift = FirstBit & 7U;
+            Next = ((BitShift + Bits) > 8U) ? 1U : 0U;
+            Source = &FramePixels[((uint32_t)StartRow * Sprite->RowBytes) + (FirstBit >> 3)];
+
+            while(Remaining > 0)
+            {
+                const uint32_t Bytes = (uint32_t)Source[0] | ((uint32_t)Source[Next] << 8);
+                const uint32_t Slot = (Bytes >> BitShift) & Mask;
+                const int32_t Count = (Run < Remaining) ? Run : Remaining;
+
+                if(Slot != Transparent)
+                {
+                    const Render_ColourIndexTypeDef Colour = Sprite->Colours[Slot];
+                    Render_ColourIndexTypeDef *Block = Destination;
+
+                    for(int32_t BlockColumn = 0; BlockColumn < Columns; BlockColumn++)
+                    {
+                        for(int32_t Index = 0; Index < Count; Index++)
+                        {
+                            Block[RENDER_STEP_DOWN * Index] = Colour;
+                        }
+
+                        Block += Stride;
+                    }
+                }
+
+                Destination += RENDER_STEP_DOWN * Count;
+                Remaining -= Count;
+                Run = (int32_t)Scale;
+
+                /* Only while rows remain, so Source never leaves the frame. */
+                if(Remaining > 0)
+                {
+                    Source += RowStep;
+                }
+            }
+
+            DestinationX += Columns;
+        }
+    }
+}
+
 void Render_DrawImage(Render_TargetTypeDef *Target, const Render_ImageTypeDef *Image, int16_t X, int16_t Y)
 {
     Render_ImageRegionTypeDef Region;
@@ -801,6 +915,141 @@ void Render_MakeShadeTable(Render_ShadeTableTypeDef *Table, const uint32_t *Pale
 /* Text drawing                                                               */
 /* -------------------------------------------------------------------------- */
 
+/*
+ * Text is UTF-8. A character the font lacks is drawn as its plain letter when
+ * it is an accented Latin letter the font has without the accent (U+00C0 to
+ * U+00FF), and otherwise as a box, so a missing character shows but does no
+ * harm. A malformed sequence is one missing character per byte.
+ */
+
+/* The plain letters of U+00C0 to U+00FF; a space where there is none. */
+static const char Render_PlainLetters[65] =
+    "AAAAAAACEEEEIIIIDNOOOOO OUUUUY s"
+    "aaaaaaaceeeeiiiidnooooo ouuuuy y";
+
+#define RENDER_MISSING_CHARACTER            (0xFFFFFFFFUL)
+
+/* The next character of Text, moving past it. */
+static uint32_t Render_NextCharacter(const char **Text)
+{
+    const uint8_t *Bytes = (const uint8_t *)*Text;
+    const uint8_t Lead = Bytes[0];
+    uint32_t Count;
+    uint32_t Codepoint;
+    uint32_t Minimum;
+
+    if(Lead < 0x80U)
+    {
+        *Text += 1;
+        return Lead;
+    }
+
+    if((Lead & 0xE0U) == 0xC0U)
+    {
+        Count = 1U;
+        Codepoint = Lead & 0x1FU;
+        Minimum = 0x80U;
+    }
+    else if((Lead & 0xF0U) == 0xE0U)
+    {
+        Count = 2U;
+        Codepoint = Lead & 0x0FU;
+        Minimum = 0x800U;
+    }
+    else if((Lead & 0xF8U) == 0xF0U)
+    {
+        Count = 3U;
+        Codepoint = Lead & 0x07U;
+        Minimum = 0x10000U;
+    }
+    else
+    {
+        *Text += 1;
+        return RENDER_MISSING_CHARACTER;
+    }
+
+    for(uint32_t Index = 1U; Index <= Count; Index++)
+    {
+        /* Stops at the terminating 0 too, which is not a continuation byte. */
+        if((Bytes[Index] & 0xC0U) != 0x80U)
+        {
+            *Text += 1;
+            return RENDER_MISSING_CHARACTER;
+        }
+
+        Codepoint = (Codepoint << 6U) | (Bytes[Index] & 0x3FU);
+    }
+
+    *Text += Count + 1U;
+
+    if((Codepoint < Minimum) || (Codepoint > 0x10FFFFU) || ((Codepoint >= 0xD800U) && (Codepoint <= 0xDFFFU)))
+    {
+        return RENDER_MISSING_CHARACTER;
+    }
+
+    return Codepoint;
+}
+
+/* Where glyph bitmaps come from (render_glyphs.h); NULL for Font.bitmap. */
+static Render_GlyphSourceTypeDef Render_GlyphSource;
+
+void Render_SetGlyphSource(Render_GlyphSourceTypeDef Source)
+{
+    Render_GlyphSource = Source;
+}
+
+/* The glyph drawn for a character, or NULL for a box. */
+static const FontGlyph *Render_GlyphFor(const Font *FontAsset, uint32_t Codepoint)
+{
+    const FontGlyph *Glyph;
+
+    if(Codepoint == RENDER_MISSING_CHARACTER)
+    {
+        return NULL;
+    }
+
+    Glyph = Font_GetGlyph(FontAsset, Codepoint);
+
+    if((Glyph == NULL) && (Codepoint >= 0xC0U) && (Codepoint <= 0xFFU) && (Render_PlainLetters[Codepoint - 0xC0U] != ' '))
+    {
+        Glyph = Font_GetGlyph(FontAsset, (uint32_t)(uint8_t)Render_PlainLetters[Codepoint - 0xC0U]);
+    }
+
+    return Glyph;
+}
+
+/* The box drawn for a missing character: about the height of a capital letter. */
+static uint32_t Render_BoxHeight(const Font *FontAsset)
+{
+    const uint32_t Height = ((uint32_t)FontAsset->ascent * 3U) / 4U;
+
+    return (Height < 3U) ? 3U : Height;
+}
+
+static uint32_t Render_BoxWidth(const Font *FontAsset)
+{
+    const uint32_t Width = (Render_BoxHeight(FontAsset) * 3U) / 5U;
+
+    return (Width < 3U) ? 3U : Width;
+}
+
+static uint32_t Render_BoxAdvance(const Font *FontAsset)
+{
+    return Render_BoxWidth(FontAsset) + 1U + ((uint32_t)FontAsset->ascent / 8U) * 2U;
+}
+
+/* An outline box standing on the baseline, with the cursor at CursorX. */
+static void Render_DrawMissingCharacter(Render_TargetTypeDef *Target, const Font *FontAsset, int32_t CursorX, int32_t BaselineY, Render_ColourIndexTypeDef Colour)
+{
+    const int32_t Left = CursorX + ((int32_t)FontAsset->ascent / 8);
+    const int32_t Top = BaselineY - (int32_t)Render_BoxHeight(FontAsset);
+
+    if((Left >= INT16_MIN) && (Left <= INT16_MAX) && (Top >= INT16_MIN) && (Top <= INT16_MAX))
+    {
+        Render_DrawRect(Target, (int16_t)Left, (int16_t)Top, (uint16_t)Render_BoxWidth(FontAsset), (uint16_t)Render_BoxHeight(FontAsset), 1U, Colour);
+    }
+}
+
 void Render_DrawText(Render_TargetTypeDef *Target, const Font *FontAsset, const char *Text, int16_t X, int16_t Y, Render_ColourIndexTypeDef Colour)
 {
     const FontGlyph *Glyph;
@@ -826,8 +1075,7 @@ void Render_DrawText(Render_TargetTypeDef *Target, const Font *FontAsset, const 
 
     while(*Text != '\0')
     {
-        Codepoint = (uint8_t)*Text;
-        Text++;
+        Codepoint = Render_NextCharacter(&Text);
 
         if(Codepoint == (uint32_t)'\n')
         {
@@ -841,21 +1089,23 @@ void Render_DrawText(Render_TargetTypeDef *Target, const Font *FontAsset, const 
             continue;
         }
 
-        Glyph = Font_GetGlyph(FontAsset, Codepoint);
+        Glyph = Render_GlyphFor(FontAsset, Codepoint);
 
         if(Glyph == NULL)
         {
-            Codepoint = (uint32_t)'?';
-
-            Glyph = Font_GetGlyph(FontAsset, Codepoint);
-
-            if(Glyph == NULL)
-            {
-                continue;
-            }
+            Render_DrawMissingCharacter(Target, FontAsset, CursorX, BaselineY, Colour);
+            CursorX += (int32_t)Render_BoxAdvance(FontAsset);
+            continue;
         }
 
-        GlyphBitmap = &FontAsset->bitmap[Glyph->bitmapOffset];
+        GlyphBitmap = (Render_GlyphSource != NULL) ? Render_GlyphSource(FontAsset, Glyph) : &FontAsset->bitmap[Glyph->bitmapOffset];
+
+        /* A glyph whose bitmap can't be had is left out; the text keeps its place. */
+        if(GlyphBitmap == NULL)
+        {
+            CursorX += (int32_t)Glyph->advance;
+            continue;
+        }
 
         for(Row = 0U; Row < Glyph->height; Row++)
         {
@@ -924,29 +1174,21 @@ static int32_t Render_CircleHalfWidth(float Radius, int32_t DeltaY)
     return (Square > 0.0f) ? (int32_t)sqrtf(Square) : -1;
 }
 
-/* The glyph drawn for a character, falling back to '?' as Render_DrawText() does. */
-static const FontGlyph *Render_GlyphFor(const Font *FontAsset, char Character)
-{
-    const FontGlyph *Glyph = Font_GetGlyph(FontAsset, (uint8_t)Character);
-
-    return (Glyph != NULL) ? Glyph : Font_GetGlyph(FontAsset, (uint32_t)'?');
-}
-
-/* Width of the text up to the end of its first line. */
+/* Width of the text up to the end of its first line, as Render_DrawText() draws it. */
 static uint32_t Render_LineWidth(const Font *FontAsset, const char *Text)
 {
     uint32_t Width = 0U;
 
     while((*Text != '\0') && (*Text != '\n'))
     {
-        if(*Text != '\r')
+        const uint32_t Codepoint = Render_NextCharacter(&Text);
+
+        if(Codepoint != (uint32_t)'\r')
         {
-            const FontGlyph *Glyph = Render_GlyphFor(FontAsset, *Text);
+            const FontGlyph *Glyph = Render_GlyphFor(FontAsset, Codepoint);
 
-            Width += (Glyph != NULL) ? Glyph->advance : 0U;
+            Width += (Glyph != NULL) ? Glyph->advance : Render_BoxAdvance(FontAsset);
         }
-
-        Text++;
     }
 
     return Width;

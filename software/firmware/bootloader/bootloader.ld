@@ -1,9 +1,12 @@
 /*
- * DualSlide bootloader: the first 16 KB of Bank 1 (update/firmware_image.h).
+ * DualSlide bootloader: the first 16 KB of Bank 1 (update/flash_layout.h).
+ * CMakeLists.txt runs this file through the C preprocessor.
  *
  * RAM is the start of AXI SRAM, which the firmware sets up afresh. DTCM is
  * deliberately absent: the firmware keeps things there across a restart.
  */
+
+#include "flash_layout.h"
 
 ENTRY(Reset_Handler)
 
@@ -12,7 +15,7 @@ _Min_Stack_Size = 0x1000;
 
 MEMORY
 {
-  FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 16K
+  FLASH (rx)  : ORIGIN = FLASH_LAYOUT_BOOTLOADER_ADDRESS, LENGTH = FLASH_LAYOUT_BOOTLOADER_SIZE
   RAM   (xrw) : ORIGIN = 0x24000000, LENGTH = 32K
 }
 

@@ -7,8 +7,6 @@
 
 #include "firmware_version.h"
 #include "game_file.h"
-#include "open_sans.h"
-#include "open_sans_bold.h"
 #include "random.h"
 #include "save.h"
 #include "system.h"
@@ -40,7 +38,8 @@ static const GameAPI_RenderTypeDef GameAPI_Render =
     .DrawTextAligned = Render_DrawTextAligned,
     .FormatTextList = Render_FormatTextList,
     .DrawTexturedColumn = Render_DrawTexturedColumn,
-    .MakeShadeTable = Render_MakeShadeTable
+    .MakeShadeTable = Render_MakeShadeTable,
+    .DrawSprite = Render_DrawSprite
 };
 
 static const GameAPI_ControlsTypeDef GameAPI_Controls =
@@ -129,20 +128,6 @@ static const GameAPI_DisplayTypeDef GameAPI_Display =
     .SetPalette = Display_SetPalette
 };
 
-static const GameAPI_FontsTypeDef GameAPI_Fonts =
-{
-    .OpenSans12 = &OpenSans12,
-    .OpenSans16 = &OpenSans16,
-    .OpenSans20 = &OpenSans20,
-    .OpenSans28 = &OpenSans28,
-    .OpenSans36 = &OpenSans36,
-    .OpenSansBold12 = &OpenSansBold12,
-    .OpenSansBold16 = &OpenSansBold16,
-    .OpenSansBold20 = &OpenSansBold20,
-    .OpenSansBold28 = &OpenSansBold28,
-    .OpenSansBold36 = &OpenSansBold36
-};
-
 static const GameAPI_SystemTypeDef GameAPI_System =
 {
     .GetMilliseconds = SystemTime_GetMilliseconds,
@@ -168,7 +153,8 @@ static const GameAPI_AssetsTypeDef GameAPI_Assets =
     .GetFont = Assets_GetFont,
     .GetSound = Assets_GetSound,
     .GetSample = Assets_GetSample,
-    .GetData = Assets_GetData
+    .GetData = Assets_GetData,
+    .GetSprite = Assets_GetSprite
 };
 
 static const GameAPI_StreamTypeDef GameAPI_Stream =
@@ -197,10 +183,8 @@ const GameAPI_TypeDef GameAPI_Firmware =
     .Music = &GameAPI_Music,
     .Save = &GameAPI_Save,
     .Display = &GameAPI_Display,
-    .Fonts = &GameAPI_Fonts,
     .System = &GameAPI_System,
     .Settings = &GameAPI_Settings,
-
     .Assets = &GameAPI_Assets,
     .Stream = &GameAPI_Stream
 };
