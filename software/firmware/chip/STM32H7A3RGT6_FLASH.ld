@@ -12,8 +12,15 @@
 **                  Flash Bank 1: 0x08000000-0x0807FFFF
 **                  Flash Bank 2: 0x08100000-0x0817FFFF
 **
-**                Firmware uses Bank 1. The game disk fills Bank 2 except for
-**                the final two sectors, which hold persistent storage.
+**                Bank 1 holds the bootloader (first 16 KB, a separate
+**                program), this firmware, and room for a downloaded update
+**                (update/firmware_image.h). The game disk fills Bank 2
+**                except for the final two sectors, which hold persistent
+**                storage.
+**
+**                The DTCM holds the request to come back on after an update
+**                restart, which survives the reset, the USB stream's
+**                buffers, and the loaded game's assets.
 **
 ******************************************************************************
 */
@@ -27,11 +34,10 @@ _Game_Memory_Size = 168K;    /* RAM for one loaded game's code and data */
 MEMORY
 {
   ITCMRAM   (xrw) : ORIGIN = 0x00000000, LENGTH = 64K
-  FLASH     (rx)  : ORIGIN = 0x08000000, LENGTH = 512K
+  FLASH     (rx)  : ORIGIN = 0x08004000, LENGTH = 240K   /* After the bootloader; update/firmware_image.h */
   DISK      (rw)  : ORIGIN = 0x08100000, LENGTH = 496K
   STORAGE   (rw)  : ORIGIN = 0x0817C000, LENGTH = 16K
-  DTCMRAM1  (xrw) : ORIGIN = 0x20000000, LENGTH = 64K
-  DTCMRAM2  (xrw) : ORIGIN = 0x20010000, LENGTH = 64K
+  DTCMRAM   (xrw) : ORIGIN = 0x20000000, LENGTH = 128K
   AXI_SRAM1 (xrw) : ORIGIN = 0x24000000, LENGTH = 256K
   AXI_SRAM2 (xrw) : ORIGIN = 0x24040000, LENGTH = 384K
   AXI_SRAM3 (xrw) : ORIGIN = 0x240A0000, LENGTH = 384K
@@ -146,6 +152,33 @@ SECTIONS
     . = . + _Game_Memory_Size;
     __game_memory_end__ = .;
   } >AXI_SRAM1
+
+  /* Kept through a reset (the bootloader leaves DTCM alone), such as the request to come back on (board.c). */
+  .noinit (NOLOAD) :
+  {
+    . = ALIGN(4);
+    *(.noinit)
+    *(.noinit*)
+    . = ALIGN(4);
+  } >DTCMRAM
+
+  /* Buffers only the processor touches. Start-up does not clear them; their owners do. */
+  .dtcm (NOLOAD) :
+  {
+    . = ALIGN(8);
+    *(.dtcm)
+    *(.dtcm*)
+    . = ALIGN(32);
+  } >DTCMRAM
+
+  /* The loaded game's assets (asset_library.h): the rest of the DTCM. */
+  .asset_memory (NOLOAD) :
+  {
+    . = ALIGN(32);
+    __asset_memory_start__ = .;
+    . = ORIGIN(DTCMRAM) + LENGTH(DTCMRAM);
+    __asset_memory_end__ = .;
+  } >DTCMRAM
 
   .ltdc_framebuffer0 (NOLOAD) :
   {

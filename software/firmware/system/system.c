@@ -18,8 +18,10 @@
 #include "app_manager.h"
 #include "audio.h"
 #include "board.h"
+#include "chip.h"
 #include "controls.h"
 #include "display.h"
+#include "firmware_update.h"
 #include "mixer.h"
 #include "power.h"
 #include "random.h"
@@ -28,6 +30,7 @@
 #include "storage.h"
 #include "system_time.h"
 #include "usb_drive.h"
+#include "usb_stream.h"
 #include "usbd.h"
 
 #include <stdbool.h>
@@ -177,6 +180,7 @@ int System_Run(void)
     uint64_t PreviousFrameTimeMilliseconds;
     uint32_t DeltaTimeMilliseconds;
     bool Running = true;
+    bool RestartForUpdate = false;
 
     System_ButtonChordState = (System_ButtonChordStateTypeDef){ 0 };
 
@@ -262,6 +266,14 @@ int System_Run(void)
         AppManager_Render();
 
         USBDrive_Process();
+        USBStream_Process();
+
+        /* A firmware update is downloaded and sealed: shut down cleanly, then restart to install it. */
+        if(FirmwareUpdate_TakeRestartRequest() && System_IsExternalPowerPresent())
+        {
+            RestartForUpdate = true;
+            Running = false;
+        }
     }
 
     /* Whatever the host wrote is made permanent before the power goes. */
@@ -270,7 +282,56 @@ int System_Run(void)
     Audio_Stop();
     AppManager_Shutdown();
 
+    /* The bootloader installs it and the new firmware comes straight back on. */
+    if(RestartForUpdate)
+    {
+        Board_RestartAndResume();
+    }
+
     return 0;
+}
+
+void System_RunStandby(void)
+{
+    bool TurnOn = false;
+
+    (void)USBDrive_Init();
+    USBStream_SetStandby(true);
+
+    for(;;)
+    {
+        /* The last-resort way into ST's ROM bootloader: the button holds BOOT0. */
+        if(Board_IsSecondaryButtonDown() && !Board_IsPrimaryButtonDown())
+        {
+            break;
+        }
+
+        if(Board_IsPrimaryButtonDown())
+        {
+            TurnOn = true;
+            break;
+        }
+
+        USBDrive_Process();
+        USBStream_Process();
+
+        if(FirmwareUpdate_TakeRestartRequest())
+        {
+            break;
+        }
+
+        Chip_WaitForInterrupt();
+    }
+
+    /* Whatever the computer wrote is made permanent before the restart. */
+    USBDrive_Deinit();
+
+    if(TurnOn)
+    {
+        Board_RestartAndResume();
+    }
+
+    Board_Restart();
 }
 
 uint8_t System_GetBrightness(void)

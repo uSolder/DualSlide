@@ -30,6 +30,17 @@ extern "C" {
 int System_Run(void);
 
 /**
+ * @brief Plugged in and off: keep the screen dark but stay on USB.
+ *
+ * The DUALSLIDE drive and the stream work, so a computer can copy games, read
+ * the firmware version and install an update. Ends in a restart, never
+ * returns: the power button turns the DualSlide on, a firmware update installs
+ * and starts off again, and the secondary button starts ST's ROM bootloader.
+ * Unplugging simply takes the power away.
+ */
+void System_RunStandby(void);
+
+/**
  * @brief Return the screen brightness, SYSTEM_BRIGHTNESS_MINIMUM_PERCENT to 100.
  */
 uint8_t System_GetBrightness(void);

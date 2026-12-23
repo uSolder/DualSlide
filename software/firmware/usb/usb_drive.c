@@ -9,6 +9,7 @@
 #include "disk.h"
 #include "fat_format.h"
 #include "system_time.h"
+#include "usb_composite.h"
 #include "usb_msc.h"
 
 #include <stdbool.h>
@@ -88,7 +89,7 @@ bool USBDrive_Init(void)
     }
 
     USBDrive_Media.BlockCount = Disk_GetBlockCount();
-    USBDrive_Shared = USBMSC_Init(&USBDrive_Media);
+    USBDrive_Shared = USBComposite_Init(&USBDrive_Media);
 
     return USBDrive_Shared;
 }
@@ -126,7 +127,7 @@ void USBDrive_Deinit(void)
 {
     if(USBDrive_Shared)
     {
-        USBMSC_Deinit();
+        USBComposite_Deinit();
         USBDrive_Shared = false;
     }
 

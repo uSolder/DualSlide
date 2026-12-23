@@ -275,6 +275,16 @@ static Power_HandleTypeDef Board_PowerHandle =
 
 static Board_WakeReasonTypeDef Board_WakeReason;
 
+/*
+ * Set by Board_RestartAndResume() and its inverse, in memory that neither the
+ * bootloader nor start-up clears, so leftover memory never reads as a request.
+ */
+#define BOARD_RESUME_REQUEST                (0x7E5A11EDUL)
+
+/* The screen, backlight and LED are set up: not so when starting off (Board_Init()). */
+static bool Board_DevicesReady;
+static volatile uint32_t Board_ResumeRequest[2] __attribute__((section(".noinit")));
+
 static DisplayController_HandleTypeDef Board_LCDDisplayController =
 {
     .Pins =
@@ -380,30 +390,18 @@ void Board_Init(void)
     Board_InitCriticalInterfaces();
 
     /*
-     * On external power, stay unlatched until the power button is pressed.
-     * The secondary button also holds BOOT0 high, so pressing it here instead
-     * resets the chip into ST's USB bootloader. Power-off waits for both
-     * buttons to be released, so this only happens on a fresh press while
-     * plugged in and off.
+     * Plugged in with no button pressed: the DualSlide starts off. It stays
+     * unlatched and dark, with only USB running (System_RunStandby()), and
+     * the screen is never set up.
      */
     if(Board_WakeReason == BOARD_WAKE_REASON_EXTERNAL_POWER)
     {
-        while(GPIO_IsLow(&Board_PrimaryButtonPin))
-        {
-            if(GPIO_IsHigh(&Board_SecondaryButtonPin))
-            {
-                Board_Reset();
-            }
-        }
-
-        if(GPIO_Set(&Board_PowerEnablePin) != GPIO_RESULT_OK)
-        {
-            Board_InitFailure();
-        }
+        return;
     }
 
     Board_InitInterfaces();
     Board_InitDevices();
+    Board_DevicesReady = true;
 }
 
 Board_WakeReasonTypeDef Board_GetWakeReason(void)
@@ -470,6 +468,33 @@ void Board_PowerOff(void)
     Board_Reset();
 }
 
+void Board_RestartAndResume(void)
+{
+    if(Board_DevicesReady)
+    {
+        Board_SetBacklightPermille(0U);
+        GPIO_Clear(&Board_RedLEDPin);
+    }
+
+    AudioStream_PowerDown();
+
+    Board_ResumeRequest[0] = BOARD_RESUME_REQUEST;
+    Board_ResumeRequest[1] = ~BOARD_RESUME_REQUEST;
+    /* NVIC_SystemReset() completes these writes before the reset. */
+
+    Board_Reset();
+}
+
+void Board_Restart(void)
+{
+    /*
+     * The secondary button also holds BOOT0 high, so with it pressed the
+     * chip starts ST's ROM bootloader instead: the last-resort way to load
+     * firmware, by pressing it while plugged in and off.
+     */
+    Board_Reset();
+}
+
 /* -------------------------------------------------------------------------- */
 /* Private functions                                                          */
 /* -------------------------------------------------------------------------- */
@@ -530,6 +555,15 @@ static void Board_InitPowerLatch(void)
     }
 
     Board_WakeReason = Board_DetectWakeReason();
+
+    /* A restart for a firmware update carries on as if the power button were pressed. */
+    if((Board_ResumeRequest[0] == BOARD_RESUME_REQUEST) && (Board_ResumeRequest[1] == ~BOARD_RESUME_REQUEST))
+    {
+        Board_WakeReason = BOARD_WAKE_REASON_POWER_BUTTON;
+    }
+
+    Board_ResumeRequest[0] = 0U;
+    Board_ResumeRequest[1] = 0U;
 
     if(Board_WakeReason == BOARD_WAKE_REASON_POWER_BUTTON)
     {

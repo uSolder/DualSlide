@@ -147,6 +147,14 @@ GameFile_ResultTypeDef GameFile_ReadSummary(const void *Data, uint32_t Size, Gam
                 HasRelocations = (Chunk.Size % sizeof(uint32_t)) == 0U;
                 break;
 
+            case GAME_FILE_CHUNK_DEPENDENCIES:
+                if(((Chunk.Size % sizeof(GameFile_DependencyTypeDef)) != 0U) ||
+                   (Chunk.Size > (GAME_FILE_MAX_DEPENDENCIES * sizeof(GameFile_DependencyTypeDef))))
+                {
+                    return GAME_FILE_DAMAGED;
+                }
+                break;
+
             default:
                 /* Keep reading, so the player still sees the game's name. */
                 if((Chunk.Flags & GAME_FILE_CHUNK_REQUIRED) != 0U)
@@ -320,6 +328,12 @@ void GameFile_DescribeProblem(GameFile_ResultTypeDef Result, const GameFile_Summ
         case GAME_FILE_REFUSED:
             (void)Render_FormatText(Title, GAME_FILE_MESSAGE_SIZE, "Can't start game");
             (void)Render_FormatText(Detail, GAME_FILE_MESSAGE_SIZE, "%s didn't start on this DualSlide. Get its latest version.", Name);
+            break;
+
+        case GAME_FILE_ASSET_PROBLEM:
+            /* The asset library names the asset (AssetLibrary_DescribeProblem()). */
+            (void)Render_FormatText(Title, GAME_FILE_MESSAGE_SIZE, "Asset needed");
+            (void)Render_FormatText(Detail, GAME_FILE_MESSAGE_SIZE, "%s needs an asset that isn't in the ASSETS folder.", Name);
             break;
 
         default:

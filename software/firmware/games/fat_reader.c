@@ -264,30 +264,68 @@ bool FAT_Mount(void)
     return true;
 }
 
-bool FAT_NextFile(uint32_t *Position, FAT_FileTypeDef *File)
+/*
+ * Points Entry at directory entry Index, loading its sector. Returns false
+ * past the end of the directory or on a read error.
+ */
+static bool FAT_LoadEntry(const FAT_DirectoryTypeDef *Directory, uint32_t Index, const uint8_t **Entry)
 {
-    while(FAT_Volume.Mounted && (*Position < FAT_Volume.RootEntryCount))
-    {
-        const uint32_t Index = (*Position)++;
-        const uint8_t *Entry;
-        uint8_t Attributes;
+    uint32_t Sector;
 
-        if(!FAT_LoadSector(FAT_Volume.RootSector + (Index / FAT_READER_ENTRIES_PER_SECTOR)))
+    if(Directory->FirstCluster == 0U)
+    {
+        if(Index >= FAT_Volume.RootEntryCount)
         {
             return false;
         }
 
-        Entry = &FAT_Sector[(Index % FAT_READER_ENTRIES_PER_SECTOR) * FAT_READER_ENTRY_SIZE];
-        Attributes = Entry[11];
+        Sector = FAT_Volume.RootSector + (Index / FAT_READER_ENTRIES_PER_SECTOR);
+    }
+    else
+    {
+        const uint32_t EntriesPerCluster = FAT_Volume.SectorsPerCluster * FAT_READER_ENTRIES_PER_SECTOR;
+        uint32_t Cluster;
+
+        /* The chain ends where the directory does. */
+        if(!FAT_SeekCluster(Directory->FirstCluster, Index / EntriesPerCluster, &Cluster))
+        {
+            return false;
+        }
+
+        Sector = FAT_Volume.DataSector + ((Cluster - FAT_READER_FIRST_CLUSTER) * FAT_Volume.SectorsPerCluster) +
+                 ((Index % EntriesPerCluster) / FAT_READER_ENTRIES_PER_SECTOR);
+    }
+
+    if(!FAT_LoadSector(Sector))
+    {
+        return false;
+    }
+
+    *Entry = &FAT_Sector[(Index % FAT_READER_ENTRIES_PER_SECTOR) * FAT_READER_ENTRY_SIZE];
+    return true;
+}
+
+/* Finds the next file, or with WantDirectory the next subdirectory, from Position. */
+static bool FAT_NextEntry(const FAT_DirectoryTypeDef *Directory, uint32_t *Position, bool WantDirectory, FAT_FileTypeDef *File)
+{
+    const uint8_t *Entry;
+
+    while(FAT_Volume.Mounted && (*Position != UINT32_MAX) && FAT_LoadEntry(Directory, *Position, &Entry))
+    {
+        const uint8_t Attributes = Entry[11];
+        const bool IsDirectory = (Attributes & FAT_READER_ATTRIBUTE_DIRECTORY) != 0U;
+
+        (*Position)++;
 
         if(Entry[0] == FAT_READER_ENTRY_END)
         {
-            *Position = FAT_Volume.RootEntryCount;
+            *Position = UINT32_MAX;
             return false;
         }
 
-        if((Entry[0] == FAT_READER_ENTRY_DELETED) || (Attributes == FAT_READER_ATTRIBUTE_LONG_NAME) ||
-           ((Attributes & (FAT_READER_ATTRIBUTE_VOLUME_ID | FAT_READER_ATTRIBUTE_DIRECTORY)) != 0U))
+        /* Also skips the "." and ".." entries of a subdirectory. */
+        if((Entry[0] == FAT_READER_ENTRY_DELETED) || (Entry[0] == '.') || (Attributes == FAT_READER_ATTRIBUTE_LONG_NAME) ||
+           ((Attributes & FAT_READER_ATTRIBUTE_VOLUME_ID) != 0U) || (IsDirectory != WantDirectory))
         {
             continue;
         }
@@ -295,9 +333,51 @@ bool FAT_NextFile(uint32_t *Position, FAT_FileTypeDef *File)
         FAT_FormatName(Entry, File->Name);
         File->Attributes = Attributes;
         File->FirstCluster = FAT_ReadLittleEndian16(&Entry[26]);
-        File->Size = FAT_ReadLittleEndian32(&Entry[28]);
+        File->Size = IsDirectory ? 0U : FAT_ReadLittleEndian32(&Entry[28]);
 
         return true;
+    }
+
+    return false;
+}
+
+static char FAT_Upper(char Character)
+{
+    return ((Character >= 'a') && (Character <= 'z')) ? (char)(Character - 'a' + 'A') : Character;
+}
+
+bool FAT_NextFile(uint32_t *Position, FAT_FileTypeDef *File)
+{
+    static const FAT_DirectoryTypeDef Root = { 0U };
+
+    return FAT_NextEntry(&Root, Position, false, File);
+}
+
+bool FAT_NextFileIn(const FAT_DirectoryTypeDef *Directory, uint32_t *Position, FAT_FileTypeDef *File)
+{
+    return FAT_NextEntry(Directory, Position, false, File);
+}
+
+bool FAT_OpenDirectory(const char *Name, FAT_DirectoryTypeDef *Directory)
+{
+    static const FAT_DirectoryTypeDef Root = { 0U };
+    FAT_FileTypeDef Entry;
+    uint32_t Position = 0U;
+
+    while(FAT_NextEntry(&Root, &Position, true, &Entry))
+    {
+        uint32_t Index = 0U;
+
+        while((Entry.Name[Index] != '\0') && (FAT_Upper(Name[Index]) == Entry.Name[Index]))
+        {
+            Index++;
+        }
+
+        if((Entry.Name[Index] == '\0') && (Name[Index] == '\0') && FAT_IsDataCluster(Entry.FirstCluster))
+        {
+            Directory->FirstCluster = Entry.FirstCluster;
+            return true;
+        }
     }
 
     return false;

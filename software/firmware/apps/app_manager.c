@@ -13,6 +13,7 @@
 
 #include "app_manager.h"
 
+#include "asset_library.h"
 #include "controls.h"
 #include "game_api.h"
 #include "game_library.h"
@@ -23,6 +24,7 @@
 #include "open_sans.h"
 #include "sound.h"
 #include "usb_drive.h"
+#include "usb_stream.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -89,6 +91,7 @@ static void AppManager_UnloadGame(void)
     AppManager_LoadedIndex = -1;
     AppManager_LoadedApplication = NULL;
     GameAPI_SetGame(NULL);
+    AssetLibrary_Unload();
 }
 
 /*
@@ -112,7 +115,7 @@ static const AppManager_AppTypeDef *AppManager_GetApplication(uint16_t Applicati
     }
 
     AppManager_UnloadGame();
-    Result = GameLoader_Load(&Game->File, &Application);
+    Result = GameLoader_Load(&Game->File, &Application, &Game->AssetProblem);
 
     if(Result != GAME_FILE_OK)
     {
@@ -234,8 +237,12 @@ bool AppManager_StartApplication(uint16_t ApplicationIndex)
 
     AppManager_ResetControls();
 
+    /* Named before Init, so the game can open the stream there. */
+    USBStream_SetApplication(&GameLibrary_GetGame(ApplicationIndex)->Summary);
+
     if(!Application->Init())
     {
+        USBStream_SetApplication(NULL);
         return false;
     }
 
@@ -445,6 +452,7 @@ void AppManager_OpenLauncher(void)
     }
 
     AppManager_StopGameAudio();
+    USBStream_SetApplication(NULL);
 
     AppManager_State = APP_MANAGER_STATE_LAUNCHER;
     AppManager_ActiveApplicationIndex = 0U;
@@ -490,6 +498,8 @@ void AppManager_Shutdown(void)
         {
             Application->Shutdown();
         }
+
+        USBStream_SetApplication(NULL);
     }
 
     AppManager_UnloadGame();

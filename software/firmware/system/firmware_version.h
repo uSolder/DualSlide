@@ -21,7 +21,7 @@ extern "C" {
 #endif
 
 #define FIRMWARE_VERSION_MAJOR              (1U)
-#define FIRMWARE_VERSION_MINOR              (0U)
+#define FIRMWARE_VERSION_MINOR              (1U)
 #define FIRMWARE_VERSION_PATCH              (0U)
 
 #ifdef __cplusplus

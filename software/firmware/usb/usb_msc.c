@@ -2,8 +2,9 @@
  * @file usb_msc.c
  * @brief USB Mass Storage Class device: Bulk-Only Transport carrying SCSI.
  *
- * One interface (0) with a bulk OUT and a bulk IN endpoint. Every command
- * follows the Bulk-Only Transport sequence:
+ * Interface 0 of the composite device (usb_composite.h), which owns the
+ * descriptors, with a bulk OUT and a bulk IN endpoint. Every command follows
+ * the Bulk-Only Transport sequence:
  *
  *   command block wrapper (CBW, OUT) -> optional data stage -> command status
  *   wrapper (CSW, IN)
@@ -29,8 +30,7 @@
 
 #include "usb_msc.h"
 
-#include "chip.h"
-
+#include "usb_composite.h"
 #include "usb_device.h"
 
 #include <stdbool.h>
@@ -39,36 +39,15 @@
 #include <string.h>
 
 /* -------------------------------------------------------------------------- */
-/* Descriptor definitions                                                     */
+/* Interface definitions                                                      */
 /* -------------------------------------------------------------------------- */
 
-#define USB_MSC_VENDOR_ID                       (0x1209U) /* pid.codes */
-#define USB_MSC_PRODUCT_ID                      (0x0002U) /* pid.codes test PID */
-#define USB_MSC_DEVICE_RELEASE                  (0x0100U)
+#define USB_MSC_CONFIGURATION_VALUE             (USB_COMPOSITE_CONFIGURATION_VALUE)
+#define USB_MSC_INTERFACE                       (USB_COMPOSITE_MSC_INTERFACE)
 
-#define USB_MSC_CONFIGURATION_VALUE             (1U)
-#define USB_MSC_INTERFACE                       (0U)
-
-#define USB_MSC_ENDPOINT_OUT                    (0x01U)
-#define USB_MSC_ENDPOINT_IN                     (0x81U)
-#define USB_MSC_MAX_PACKET_SIZE                 (64U)
-
-#define USB_MSC_DESCRIPTOR_DEVICE               (0x01U)
-#define USB_MSC_DESCRIPTOR_CONFIGURATION        (0x02U)
-#define USB_MSC_DESCRIPTOR_STRING               (0x03U)
-#define USB_MSC_DESCRIPTOR_INTERFACE            (0x04U)
-#define USB_MSC_DESCRIPTOR_ENDPOINT             (0x05U)
-
-#define USB_MSC_STRING_LANGUAGE                 (0U)
-#define USB_MSC_STRING_MANUFACTURER             (1U)
-#define USB_MSC_STRING_PRODUCT                  (2U)
-#define USB_MSC_STRING_SERIAL                   (3U)
-#define USB_MSC_STRING_BUFFER_SIZE              (64U)
-
-#define USB_MSC_CONFIGURATION_LENGTH            (32U)
-
-#define USB_MSC_LOW_BYTE(Value)                 ((uint8_t)((Value) & 0xFFU))
-#define USB_MSC_HIGH_BYTE(Value)                ((uint8_t)(((Value) >> 8U) & 0xFFU))
+#define USB_MSC_ENDPOINT_OUT                    (USB_COMPOSITE_MSC_ENDPOINT_OUT)
+#define USB_MSC_ENDPOINT_IN                     (USB_COMPOSITE_MSC_ENDPOINT_IN)
+#define USB_MSC_MAX_PACKET_SIZE                 (USB_COMPOSITE_MAX_PACKET_SIZE)
 
 /* -------------------------------------------------------------------------- */
 /* Bulk-Only Transport definitions                                            */
@@ -181,63 +160,8 @@ typedef enum
 } USBMSC_DataTypeDef;
 
 /* -------------------------------------------------------------------------- */
-/* Descriptors                                                                */
+/* SCSI data                                                                  */
 /* -------------------------------------------------------------------------- */
-
-static const uint8_t USBMSC_DeviceDescriptor[] =
-{
-    18U, USB_MSC_DESCRIPTOR_DEVICE,
-    0x00U, 0x02U,                                   /* bcdUSB 2.00 */
-    0x00U, 0x00U, 0x00U,                            /* Class defined per interface */
-    USB_DEVICE_EP0_MAX_PACKET_SIZE,
-    USB_MSC_LOW_BYTE(USB_MSC_VENDOR_ID), USB_MSC_HIGH_BYTE(USB_MSC_VENDOR_ID),
-    USB_MSC_LOW_BYTE(USB_MSC_PRODUCT_ID), USB_MSC_HIGH_BYTE(USB_MSC_PRODUCT_ID),
-    USB_MSC_LOW_BYTE(USB_MSC_DEVICE_RELEASE), USB_MSC_HIGH_BYTE(USB_MSC_DEVICE_RELEASE),
-    USB_MSC_STRING_MANUFACTURER,
-    USB_MSC_STRING_PRODUCT,
-    USB_MSC_STRING_SERIAL,
-    1U                                              /* bNumConfigurations */
-};
-
-static const uint8_t USBMSC_ConfigurationDescriptor[] =
-{
-    /* Configuration */
-    9U, USB_MSC_DESCRIPTOR_CONFIGURATION,
-    USB_MSC_LOW_BYTE(USB_MSC_CONFIGURATION_LENGTH), USB_MSC_HIGH_BYTE(USB_MSC_CONFIGURATION_LENGTH),
-    1U,                                             /* bNumInterfaces */
-    USB_MSC_CONFIGURATION_VALUE,
-    0U,                                             /* iConfiguration */
-    0x80U,                                          /* Bus powered */
-    50U,                                            /* 100 mA */
-
-    /* Mass storage interface */
-    9U, USB_MSC_DESCRIPTOR_INTERFACE,
-    USB_MSC_INTERFACE, 0U, 2U,
-    0x08U, 0x06U, 0x50U,                            /* Mass storage, SCSI transparent, bulk-only */
-    0U,
-
-    /* Bulk IN endpoint */
-    7U, USB_MSC_DESCRIPTOR_ENDPOINT,
-    USB_MSC_ENDPOINT_IN,
-    0x02U,
-    USB_MSC_LOW_BYTE(USB_MSC_MAX_PACKET_SIZE), USB_MSC_HIGH_BYTE(USB_MSC_MAX_PACKET_SIZE),
-    0U,
-
-    /* Bulk OUT endpoint */
-    7U, USB_MSC_DESCRIPTOR_ENDPOINT,
-    USB_MSC_ENDPOINT_OUT,
-    0x02U,
-    USB_MSC_LOW_BYTE(USB_MSC_MAX_PACKET_SIZE), USB_MSC_HIGH_BYTE(USB_MSC_MAX_PACKET_SIZE),
-    0U
-};
-
-_Static_assert(sizeof(USBMSC_ConfigurationDescriptor) == USB_MSC_CONFIGURATION_LENGTH,
-               "Configuration descriptor length does not match wTotalLength");
-
-static const uint8_t USBMSC_LanguageDescriptor[] =
-{
-    4U, USB_MSC_DESCRIPTOR_STRING, 0x09U, 0x04U     /* English (United States) */
-};
 
 /* Standard INQUIRY data: removable direct-access device. */
 static const uint8_t USBMSC_InquiryData[USB_MSC_INQUIRY_LENGTH] =
@@ -258,16 +182,12 @@ static const uint8_t USBMSC_InquiryData[USB_MSC_INQUIRY_LENGTH] =
 /* Private function declarations                                              */
 /* -------------------------------------------------------------------------- */
 
-static bool USBMSC_GetDescriptor(void *Context, uint8_t DescriptorType, uint8_t DescriptorIndex,
-                                 uint16_t LanguageId, const uint8_t **Data, uint16_t *Length);
 static bool USBMSC_SetConfiguration(void *Context, uint8_t ConfigurationValue);
 static bool USBMSC_SetInterface(void *Context, uint8_t InterfaceNumber, uint8_t AlternateSetting);
 static bool USBMSC_GetInterface(void *Context, uint8_t InterfaceNumber, uint8_t *AlternateSetting);
 static bool USBMSC_HandleRequest(void *Context, const USBDevice_SetupPacketTypeDef *Setup, USBDevice_ControlDataTypeDef *Data);
 static void USBMSC_HandleOutComplete(void *Context, uint8_t EndpointAddress, uint8_t *Data, uint16_t Length);
 static void USBMSC_HandleInComplete(void *Context, uint8_t EndpointAddress);
-static uint16_t USBMSC_BuildString(const char *Text);
-static const char *USBMSC_SerialNumber(void);
 
 static bool USBMSC_OpenEndpoints(void);
 static void USBMSC_CloseEndpoints(void);
@@ -302,7 +222,7 @@ static uint32_t USBMSC_ReadLittleEndian32(const uint8_t *Data);
 
 static const USBDevice_ConfigTypeDef USBMSC_Function =
 {
-    .GetDescriptor = USBMSC_GetDescriptor,
+    .GetDescriptor = NULL,                          /* The composite device owns the descriptors */
     .SetConfiguration = USBMSC_SetConfiguration,
     .SetInterface = USBMSC_SetInterface,
     .GetInterface = USBMSC_GetInterface,
@@ -317,7 +237,6 @@ static const USBMSC_MediaTypeDef *USBMSC_Media;
 static bool USBMSC_Configured;
 static volatile bool USBMSC_Ejected;
 
-static uint8_t USBMSC_StringBuffer[USB_MSC_STRING_BUFFER_SIZE];
 static uint8_t USBMSC_ControlBuffer[1];
 static uint8_t USBMSC_CommandBuffer[USB_MSC_MAX_PACKET_SIZE] __attribute__((aligned(4)));
 static uint8_t USBMSC_StatusBuffer[USB_MSC_CSW_LENGTH] __attribute__((aligned(4)));
@@ -348,56 +267,6 @@ static uint8_t USBMSC_AdditionalSense;
 /* -------------------------------------------------------------------------- */
 /* USB function callbacks                                                     */
 /* -------------------------------------------------------------------------- */
-
-static bool USBMSC_GetDescriptor(void *Context, uint8_t DescriptorType, uint8_t DescriptorIndex,
-                                 uint16_t LanguageId, const uint8_t **Data, uint16_t *Length)
-{
-    (void)Context;
-    (void)LanguageId;
-
-    switch(DescriptorType)
-    {
-        case USB_MSC_DESCRIPTOR_DEVICE:
-            *Data = USBMSC_DeviceDescriptor;
-            *Length = sizeof(USBMSC_DeviceDescriptor);
-            return true;
-
-        case USB_MSC_DESCRIPTOR_CONFIGURATION:
-            *Data = USBMSC_ConfigurationDescriptor;
-            *Length = sizeof(USBMSC_ConfigurationDescriptor);
-            return true;
-
-        case USB_MSC_DESCRIPTOR_STRING:
-            switch(DescriptorIndex)
-            {
-                case USB_MSC_STRING_LANGUAGE:
-                    *Data = USBMSC_LanguageDescriptor;
-                    *Length = sizeof(USBMSC_LanguageDescriptor);
-                    return true;
-
-                case USB_MSC_STRING_MANUFACTURER:
-                    *Length = USBMSC_BuildString("DualSlide");
-                    break;
-
-                case USB_MSC_STRING_PRODUCT:
-                    *Length = USBMSC_BuildString("DualSlide Game Storage");
-                    break;
-
-                case USB_MSC_STRING_SERIAL:
-                    *Length = USBMSC_BuildString(USBMSC_SerialNumber());
-                    break;
-
-                default:
-                    return false;
-            }
-
-            *Data = USBMSC_StringBuffer;
-            return true;
-
-        default:
-            return false;
-    }
-}
 
 static bool USBMSC_SetConfiguration(void *Context, uint8_t ConfigurationValue)
 {
@@ -541,49 +410,6 @@ static void USBMSC_HandleInComplete(void *Context, uint8_t EndpointAddress)
         default:
             break;
     }
-}
-
-/*
- * The chip's unique ID in 24 hexadecimal digits, so computers tell one
- * DualSlide from another. Bulk-Only Transport asks for at least 12.
- */
-static const char *USBMSC_SerialNumber(void)
-{
-    static const char Digits[] = "0123456789ABCDEF";
-    static char Text[(CHIP_UNIQUE_ID_WORDS * 8U) + 1U];
-    uint32_t Id[CHIP_UNIQUE_ID_WORDS];
-    uint32_t Position = 0U;
-
-    Chip_GetUniqueId(Id);
-
-    for(uint32_t Word = 0U; Word < CHIP_UNIQUE_ID_WORDS; Word++)
-    {
-        for(int32_t Shift = 28; Shift >= 0; Shift -= 4)
-        {
-            Text[Position++] = Digits[(Id[Word] >> (uint32_t)Shift) & 0xFU];
-        }
-    }
-
-    Text[Position] = '\0';
-    return Text;
-}
-
-static uint16_t USBMSC_BuildString(const char *Text)
-{
-    uint16_t Length = 2U;
-
-    while((*Text != '\0') && ((Length + 2U) <= sizeof(USBMSC_StringBuffer)))
-    {
-        USBMSC_StringBuffer[Length] = (uint8_t)*Text;
-        USBMSC_StringBuffer[Length + 1U] = 0U;
-        Length = (uint16_t)(Length + 2U);
-        Text++;
-    }
-
-    USBMSC_StringBuffer[0] = (uint8_t)Length;
-    USBMSC_StringBuffer[1] = USB_MSC_DESCRIPTOR_STRING;
-
-    return Length;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1109,7 +935,12 @@ bool USBMSC_Init(const USBMSC_MediaTypeDef *Media)
     USBMSC_Pending = USB_MSC_PENDING_NONE;
     USBMSC_SetSense(USB_MSC_SENSE_NO_SENSE, USB_MSC_ASC_NONE);
 
-    return USBDevice_Init(&USBMSC_Function);
+    return true;
+}
+
+const USBDevice_ConfigTypeDef *USBMSC_GetFunction(void)
+{
+    return &USBMSC_Function;
 }
 
 void USBMSC_Process(void)
@@ -1144,8 +975,8 @@ void USBMSC_Process(void)
 
 void USBMSC_Deinit(void)
 {
-    USBDevice_Deinit();
     USBMSC_CloseEndpoints();
+    USBMSC_Configured = false;
 }
 
 bool USBMSC_IsEjected(void)

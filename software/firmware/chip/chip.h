@@ -25,6 +25,19 @@ void Chip_Init(void);
  */
 void Chip_Reset(void);
 
+/**
+ * @brief Point interrupts at this program's vector table.
+ *
+ * Call first thing in main(): the bootloader (bootloader/) starts the
+ * firmware with the bootloader's table still selected.
+ */
+void Chip_UseOwnVectorTable(void);
+
+/**
+ * @brief Sleep until the next interrupt (the millisecond tick at the latest).
+ */
+void Chip_WaitForInterrupt(void);
+
 /** Words in the chip's unique ID. */
 #define CHIP_UNIQUE_ID_WORDS                (3U)
 

@@ -48,6 +48,7 @@
 #define GAME_API_H
 
 #include "app_manager.h"
+#include "assets.h"
 #include "controls.h"
 #include "display.h"
 #include "font.h"
@@ -55,6 +56,7 @@
 #include "music.h"
 #include "render.h"
 #include "sound.h"
+#include "stream.h"
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -70,11 +72,11 @@ extern "C" {
 
 /** Version of the API described in this file. */
 #define GAME_API_VERSION_MAJOR              (1U)
-#define GAME_API_VERSION_MINOR              (0U)
+#define GAME_API_VERSION_MINOR              (1U)
 
 /** First firmware release that provides this API version. */
 #define GAME_API_MINIMUM_FIRMWARE_MAJOR     (1U)
-#define GAME_API_MINIMUM_FIRMWARE_MINOR     (0U)
+#define GAME_API_MINIMUM_FIRMWARE_MINOR     (1U)
 #define GAME_API_MINIMUM_FIRMWARE_PATCH     (0U)
 
 /* -------------------------------------------------------------------------- */
@@ -220,6 +222,26 @@ typedef struct
     bool (*EraseSavedData)(void);
 } GameAPI_SettingsTypeDef;
 
+/** Assets the game named in its DEPS chunk (assets.h). Since API 1.1. */
+typedef struct
+{
+    const Font *(*GetFont)(const char *Identifier);
+    const Sound_TypeDef *(*GetSound)(const char *Identifier);
+    const Mixer_SoundTypeDef *(*GetSample)(const char *Identifier);
+    const void *(*GetData)(const char *Identifier, uint32_t *Size);
+} GameAPI_AssetsTypeDef;
+
+/** Messages to and from a computer over USB (stream.h). Since API 1.1. */
+typedef struct
+{
+    bool (*Open)(void);
+    void (*Close)(void);
+    bool (*IsHostListening)(void);
+    bool (*Send)(uint8_t Type, const void *Data, uint32_t Size);
+    bool (*Receive)(uint8_t *Type, void *Data, uint32_t Capacity, uint32_t *Size);
+    uint32_t (*GetSendSpace)(void);
+} GameAPI_StreamTypeDef;
+
 /**
  * @brief Everything the firmware offers a game.
  *
@@ -245,6 +267,10 @@ typedef struct
     const GameAPI_FontsTypeDef *Fonts;
     const GameAPI_SystemTypeDef *System;
     const GameAPI_SettingsTypeDef *Settings;
+
+    /* API 1.1 */
+    const GameAPI_AssetsTypeDef *Assets;
+    const GameAPI_StreamTypeDef *Stream;
 } GameAPI_TypeDef;
 
 /**

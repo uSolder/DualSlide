@@ -3,7 +3,8 @@
  * @brief Reads files from the FAT12 or FAT16 filesystem on the game disk.
  *
  * Read-only, and limited to what the firmware needs: the files in the root
- * directory. Only the host writes to the disk, through the USB drive.
+ * directory and in the root's subdirectories (such as ASSETS). Only the
+ * host writes to the disk, through the USB drive.
  *
  * Every function must be called from the main loop (disk.h).
  */
@@ -37,6 +38,14 @@ typedef struct
 #define FAT_READER_ATTRIBUTE_SYSTEM         (0x04U)
 
 /**
+ * @brief A directory whose files can be listed: the root, or one inside it.
+ */
+typedef struct
+{
+    uint32_t FirstCluster;                  /* 0 for the root directory */
+} FAT_DirectoryTypeDef;
+
+/**
  * @brief Read the filesystem's layout from the disk.
  *
  * Call again whenever the host may have changed the disk.
@@ -56,6 +65,27 @@ bool FAT_Mount(void);
  * @return true when a file was found; false at the end of the directory.
  */
 bool FAT_NextFile(uint32_t *Position, FAT_FileTypeDef *File);
+
+/**
+ * @brief Find a directory in the root directory by its short name.
+ *
+ * @param Name      Short name, such as "ASSETS"; case is ignored.
+ * @param Directory Receives the directory.
+ *
+ * @return true when the directory exists.
+ */
+bool FAT_OpenDirectory(const char *Name, FAT_DirectoryTypeDef *Directory);
+
+/**
+ * @brief Find the next file in a directory, as FAT_NextFile() does in the root.
+ *
+ * @param Directory From FAT_OpenDirectory().
+ * @param Position  Where to look from; start at 0. Advanced past the file found.
+ * @param File      Receives the file.
+ *
+ * @return true when a file was found; false at the end of the directory.
+ */
+bool FAT_NextFileIn(const FAT_DirectoryTypeDef *Directory, uint32_t *Position, FAT_FileTypeDef *File);
 
 /**
  * @brief Read bytes from a file.

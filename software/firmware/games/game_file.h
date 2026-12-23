@@ -28,6 +28,11 @@
  *   RELO  Required. Relocations to apply once the image is placed in memory:
  *         an array of uint32_t entries, each GAME_FILE_RELOCATION_* in the top
  *         four bits and a byte offset into the image in the rest.
+ *   DEPS  Only in games that use assets (asset_file.h), and then marked
+ *         required, so firmware without assets asks for an update. An array
+ *         of GameFile_DependencyTypeDef: the assets the game needs. The game
+ *         is offered only when every one is installed, and they are loaded
+ *         with it.
  *
  *   Readers skip chunks they do not recognise, unless GAME_FILE_CHUNK_REQUIRED
  *   is set, in which case the game needs a newer DualSlide. New kinds of
@@ -80,6 +85,10 @@ extern "C" {
 #define GAME_FILE_CHUNK_INFO                (0x4F464E49UL) /* "INFO" */
 #define GAME_FILE_CHUNK_CODE                (0x45444F43UL) /* "CODE" */
 #define GAME_FILE_CHUNK_RELOCATIONS         (0x4F4C4552UL) /* "RELO" */
+#define GAME_FILE_CHUNK_DEPENDENCIES        (0x53504544UL) /* "DEPS" */
+
+/** Most assets one game may need. */
+#define GAME_FILE_MAX_DEPENDENCIES          (16U)
 
 /** Chunk flag: a reader that does not understand this chunk must not run the game. */
 #define GAME_FILE_CHUNK_REQUIRED            (0x00000001UL)
@@ -172,6 +181,17 @@ typedef struct
 } GameFile_CodeTypeDef;
 
 /**
+ * @brief One entry of the DEPS chunk: an asset the game needs.
+ */
+typedef struct
+{
+    char Identifier[GAME_FILE_IDENTIFIER_SIZE];   /* The asset's identifier */
+    uint32_t Type;                                /* ASSET_FILE_TYPE_* (asset_file.h) */
+    GameFile_VersionTypeDef MinimumVersion;       /* Same major, at least this minor and patch */
+    uint32_t Reserved;
+} GameFile_DependencyTypeDef;
+
+/**
  * @brief Outcome of reading or checking a game file, from the player's view.
  */
 typedef enum
@@ -183,7 +203,8 @@ typedef enum
     GAME_FILE_NEEDS_NEWER_GAME,             /* Built for an older API major version */
     GAME_FILE_WRONG_HARDWARE,               /* Code for a different CPU */
     GAME_FILE_TOO_LARGE,                    /* Needs more memory than this DualSlide has */
-    GAME_FILE_REFUSED                       /* Loaded, but the game declined to run */
+    GAME_FILE_REFUSED,                      /* Loaded, but the game declined to run */
+    GAME_FILE_ASSET_PROBLEM                 /* An asset it needs is missing or unusable (asset_library.h says which) */
 } GameFile_ResultTypeDef;
 
 /** Starting value for GameFile_UpdateCrc(). */
@@ -205,6 +226,7 @@ _Static_assert(offsetof(GameFile_HeaderTypeDef, GameVersion) == 40U, "Game file 
 _Static_assert(sizeof(GameFile_ChunkTypeDef) == 16U, "Game file layout changed");
 _Static_assert(sizeof(GameFile_InfoTypeDef) == 240U, "Game file layout changed");
 _Static_assert(sizeof(GameFile_CodeTypeDef) == 16U, "Game file layout changed");
+_Static_assert(sizeof(GameFile_DependencyTypeDef) == 64U, "Game file layout changed");
 
 /* -------------------------------------------------------------------------- */
 /* Functions                                                                  */

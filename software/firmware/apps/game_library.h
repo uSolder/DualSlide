@@ -6,6 +6,7 @@
 #ifndef GAME_LIBRARY_H
 #define GAME_LIBRARY_H
 
+#include "asset_library.h"
 #include "fat_reader.h"
 #include "game_file.h"
 #include "render.h"
@@ -28,10 +29,14 @@ typedef struct
     FAT_FileTypeDef File;
     GameFile_SummaryTypeDef Summary;
     GameFile_ResultTypeDef Result;          /* GAME_FILE_OK, or why it cannot run */
+    AssetLibrary_ProblemTypeDef AssetProblem; /* Which asset, when Result is GAME_FILE_ASSET_PROBLEM */
 } GameLibrary_GameTypeDef;
 
 /**
  * @brief List the games on the disk afresh.
+ *
+ * The assets in the ASSETS folder are listed first (asset_library.h), so
+ * each game's assets can be checked.
  *
  * Game files are the root directory's .DSG files that are not hidden.
  * Files that are not games are left out; games that cannot run are listed

@@ -16,6 +16,8 @@
 #ifndef USB_MSC_H
 #define USB_MSC_H
 
+#include "usb_device.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -51,7 +53,7 @@ typedef struct
 } USBMSC_MediaTypeDef;
 
 /**
- * @brief Register the mass-storage function and attach to the bus.
+ * @brief Prepare the mass-storage function for the composite device.
  *
  * @param Media Medium to present. Must remain valid until USBMSC_Deinit().
  *
@@ -60,7 +62,13 @@ typedef struct
 bool USBMSC_Init(const USBMSC_MediaTypeDef *Media);
 
 /**
- * @brief Detach from the bus and stop presenting the medium.
+ * @brief The function's callbacks, for the composite device (usb_composite.h)
+ *        to route interface 0's requests and endpoint events to.
+ */
+const USBDevice_ConfigTypeDef *USBMSC_GetFunction(void);
+
+/**
+ * @brief Stop presenting the medium. The composite device detaches first.
  */
 void USBMSC_Deinit(void);
 

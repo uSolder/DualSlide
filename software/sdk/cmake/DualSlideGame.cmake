@@ -8,7 +8,12 @@
 #       AUTHOR      "Jack Herron"
 #       DESCRIPTION "Classic bat and ball."
 #       SOURCES     src/pong.c src/pong_audio.c
-#       INCLUDES    inc)
+#       INCLUDES    inc
+#       ASSETS      dualslide.fonts.pixel-16@1.0.0:font)   # optional: assets it needs
+#
+# Each ASSETS entry is IDENTIFIER@MAJOR.MINOR.PATCH:TYPE, TYPE being font,
+# sound, sample or data: the game runs only where that asset, in that major
+# version and at least that minor and patch, is in the ASSETS folder.
 #
 # Produces <target>.dsg in the build folder. The game is compiled with the
 # firmware's compiler settings and its own copy of the C and maths libraries,
@@ -23,6 +28,7 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 # The headers a game may use, copied from the firmware so games see nothing
 # else of it. game_api.h is here because the SDK's own sources need it.
 set(DUALSLIDE_SDK_HEADERS
+    firmware/system/assets.h
     firmware/system/audio.h
     firmware/system/display.h
     firmware/system/render.h
@@ -34,6 +40,7 @@ set(DUALSLIDE_SDK_HEADERS
     firmware/system/random.h
     firmware/system/save.h
     firmware/system/sound.h
+    firmware/system/stream.h
     firmware/system/system.h
     firmware/apps/app_manager.h
     assets/fonts/font.h
@@ -47,7 +54,7 @@ foreach(HEADER ${DUALSLIDE_SDK_HEADERS})
 endforeach()
 
 function(dualslide_add_game TARGET)
-    cmake_parse_arguments(GAME "" "APP;ID;NAME;VERSION;AUTHOR;DESCRIPTION" "SOURCES;INCLUDES" ${ARGN})
+    cmake_parse_arguments(GAME "" "APP;ID;NAME;VERSION;AUTHOR;DESCRIPTION" "SOURCES;INCLUDES;ASSETS" ${ARGN})
 
     foreach(REQUIRED APP ID NAME VERSION SOURCES)
         if(NOT GAME_${REQUIRED})
@@ -110,6 +117,11 @@ function(dualslide_add_game TARGET)
 
     target_link_libraries(${TARGET} PRIVATE m c gcc)
 
+    set(GAME_ASSET_ARGUMENTS "")
+    foreach(ASSET ${GAME_ASSETS})
+        list(APPEND GAME_ASSET_ARGUMENTS --asset "${ASSET}")
+    endforeach()
+
     add_custom_command(TARGET ${TARGET} POST_BUILD
         COMMAND "${Python3_EXECUTABLE}" "${DUALSLIDE_SDK_DIR}/tools/make_dsg.py"
             --elf "$<TARGET_FILE:${TARGET}>"
@@ -120,6 +132,7 @@ function(dualslide_add_game TARGET)
             --version "${GAME_VERSION}"
             --author "${GAME_AUTHOR}"
             --description "${GAME_DESCRIPTION}"
+            ${GAME_ASSET_ARGUMENTS}
         COMMENT "Packaging ${GAME_NAME} as ${TARGET}.dsg"
         VERBATIM
     )

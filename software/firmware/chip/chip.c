@@ -32,6 +32,7 @@
 /* -------------------------------------------------------------------------- */
 
 extern uint8_t __storage_flash_start__;
+extern uint32_t g_pfnVectors[];
 
 /* -------------------------------------------------------------------------- */
 /* Private functions                                                          */
@@ -74,6 +75,20 @@ void Chip_Init(void)
 void Chip_Reset(void)
 {
     NVIC_SystemReset();
+}
+
+void Chip_UseOwnVectorTable(void)
+{
+    /* The bootloader starts the firmware with its own table still selected. */
+    SCB->VTOR = (uint32_t)(uintptr_t)g_pfnVectors;
+    __DSB();
+    __ISB();
+}
+
+void Chip_WaitForInterrupt(void)
+{
+    __DSB();
+    __WFI();
 }
 
 void Chip_GetUniqueId(uint32_t Id[CHIP_UNIQUE_ID_WORDS])

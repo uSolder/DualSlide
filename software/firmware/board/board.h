@@ -70,6 +70,24 @@ void Board_SetBacklightPermille(uint16_t Permille);
  */
 void Board_PowerOff(void);
 
+/**
+ * @brief Restart, and come straight back on, for a firmware update.
+ *
+ * Quiets the screen and speaker and resets; the bootloader installs the new
+ * firmware, which then starts as if the power button had been pressed. Only
+ * call while external (USB) power is present: the reset releases the power
+ * latch, and USB power is what keeps the chip running through it.
+ */
+void Board_RestartAndResume(void);
+
+/**
+ * @brief Restart and start off again: for use while plugged in and off.
+ *
+ * With the secondary button pressed, the chip starts ST's ROM bootloader
+ * instead (BOOT0 is wired to it).
+ */
+void Board_Restart(void);
+
 #ifdef __cplusplus
 }
 #endif

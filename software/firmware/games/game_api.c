@@ -163,6 +163,24 @@ static const GameAPI_SettingsTypeDef GameAPI_Settings =
     .EraseSavedData = System_EraseSavedData
 };
 
+static const GameAPI_AssetsTypeDef GameAPI_Assets =
+{
+    .GetFont = Assets_GetFont,
+    .GetSound = Assets_GetSound,
+    .GetSample = Assets_GetSample,
+    .GetData = Assets_GetData
+};
+
+static const GameAPI_StreamTypeDef GameAPI_Stream =
+{
+    .Open = Stream_Open,
+    .Close = Stream_Close,
+    .IsHostListening = Stream_IsHostListening,
+    .Send = Stream_Send,
+    .Receive = Stream_Receive,
+    .GetSendSpace = Stream_GetSendSpace
+};
+
 const GameAPI_TypeDef GameAPI_Firmware =
 {
     .VersionMajor = GAME_API_VERSION_MAJOR,
@@ -181,7 +199,10 @@ const GameAPI_TypeDef GameAPI_Firmware =
     .Display = &GameAPI_Display,
     .Fonts = &GameAPI_Fonts,
     .System = &GameAPI_System,
-    .Settings = &GameAPI_Settings
+    .Settings = &GameAPI_Settings,
+
+    .Assets = &GameAPI_Assets,
+    .Stream = &GameAPI_Stream
 };
 
 void GameAPI_SetGame(const char *Identifier)

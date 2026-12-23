@@ -3,7 +3,8 @@
  * @brief Prepares the game disk (disk.h) and shares it with a USB host as a drive.
  *
  * A disk without a filesystem is formatted as FAT12, labelled DUALSLIDE,
- * before it is shared.
+ * before it is shared. The drive is one interface of the composite USB
+ * device (usb_composite.h); the stream (usb_stream.h) is the other.
  */
 
 #ifndef USB_DRIVE_H
@@ -16,7 +17,7 @@ extern "C" {
 #endif
 
 /**
- * @brief Prepare the game disk and attach to the bus as a USB drive.
+ * @brief Prepare the game disk and attach to the bus as a USB drive and stream.
  *
  * @return true on success.
  */

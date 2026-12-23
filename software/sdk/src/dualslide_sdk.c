@@ -13,6 +13,7 @@
 
 #include "dualslide_sdk.h"
 
+#include "assets.h"
 #include "controls.h"
 #include "display.h"
 #include "mixer.h"
@@ -21,6 +22,7 @@
 #include "render.h"
 #include "save.h"
 #include "sound.h"
+#include "stream.h"
 #include "system.h"
 #include "system_time.h"
 
@@ -434,4 +436,62 @@ bool System_SaveSettings(void)
 bool System_EraseSavedData(void)
 {
     return DualSlide_API->Settings->EraseSavedData();
+}
+
+/* -------------------------------------------------------------------------- */
+/* assets.h                                                                   */
+/* -------------------------------------------------------------------------- */
+
+const Font *Assets_GetFont(const char *Identifier)
+{
+    return DualSlide_API->Assets->GetFont(Identifier);
+}
+
+const Sound_TypeDef *Assets_GetSound(const char *Identifier)
+{
+    return DualSlide_API->Assets->GetSound(Identifier);
+}
+
+const Mixer_SoundTypeDef *Assets_GetSample(const char *Identifier)
+{
+    return DualSlide_API->Assets->GetSample(Identifier);
+}
+
+const void *Assets_GetData(const char *Identifier, uint32_t *Size)
+{
+    return DualSlide_API->Assets->GetData(Identifier, Size);
+}
+
+/* -------------------------------------------------------------------------- */
+/* stream.h                                                                   */
+/* -------------------------------------------------------------------------- */
+
+bool Stream_Open(void)
+{
+    return DualSlide_API->Stream->Open();
+}
+
+void Stream_Close(void)
+{
+    DualSlide_API->Stream->Close();
+}
+
+bool Stream_IsHostListening(void)
+{
+    return DualSlide_API->Stream->IsHostListening();
+}
+
+bool Stream_Send(uint8_t Type, const void *Data, uint32_t Size)
+{
+    return DualSlide_API->Stream->Send(Type, Data, Size);
+}
+
+bool Stream_Receive(uint8_t *Type, void *Data, uint32_t Capacity, uint32_t *Size)
+{
+    return DualSlide_API->Stream->Receive(Type, Data, Capacity, Size);
+}
+
+uint32_t Stream_GetSendSpace(void)
+{
+    return DualSlide_API->Stream->GetSendSpace();
 }

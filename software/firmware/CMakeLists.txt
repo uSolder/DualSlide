@@ -6,6 +6,8 @@
 #   usb/      the USB device and the DUALSLIDE drive
 #   games/    the game disk, game files and the API games call
 #   apps/     the launcher and the app manager
+#   update/   firmware updates: the flash layout and the download
+#   bootloader/ a separate program in the first 16 KB, which installs updates
 
 set(DS_ASSETS_DIR "${CMAKE_CURRENT_LIST_DIR}/../assets")
 
@@ -17,6 +19,7 @@ file(GLOB DS_FIRMWARE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_LIST_DIR}/usb/*.c"
     "${CMAKE_CURRENT_LIST_DIR}/games/*.c"
     "${CMAKE_CURRENT_LIST_DIR}/apps/*.c"
+    "${CMAKE_CURRENT_LIST_DIR}/update/*.c"
 )
 
 # Fonts, and music instruments made by tools/music_converter/instrument_converter.py.
@@ -43,6 +46,7 @@ target_include_directories(DualSlideFirmware PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/usb"
     "${CMAKE_CURRENT_LIST_DIR}/games"
     "${CMAKE_CURRENT_LIST_DIR}/apps"
+    "${CMAKE_CURRENT_LIST_DIR}/update"
     "${DS_ASSETS_DIR}/fonts"
     "${DS_ASSETS_DIR}/instruments"
 )
@@ -84,3 +88,62 @@ target_link_options(DualSlideFirmware PRIVATE
 set_target_properties(DualSlideFirmware PROPERTIES LINK_DEPENDS "${DS_LINKER_SCRIPT}")
 
 target_link_libraries(DualSlideFirmware PRIVATE m c nosys)
+
+# A raw image of the firmware slot from 0x08004000, for the website's updater
+# (docs/web-integration.md), which sends it to the running firmware over USB.
+add_custom_command(TARGET DualSlideFirmware POST_BUILD
+    COMMAND "${CMAKE_OBJCOPY}" -O binary -j .isr_vector -j .text -j .rodata -j .ARM.extab -j .ARM
+            -j .preinit_array -j .init_array -j .fini_array -j .data
+            "$<TARGET_FILE:DualSlideFirmware>" "${CMAKE_CURRENT_BINARY_DIR}/DualSlideFirmware.bin"
+    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/DualSlideFirmware.bin"
+    COMMENT "Writing DualSlideFirmware.bin"
+    VERBATIM
+)
+
+# The bootloader: the first 16 KB of Bank 1. Flashed once, by ST's USB
+# bootloader or a debugger, together with the firmware; updates never change it.
+add_executable(DualSlideBootloader
+    bootloader/bootloader.c
+    update/firmware_image.c
+    chip/flash_controller.c
+    chip/system_stm32h7xx.c
+    chip/startup_stm32h7a3.s
+)
+
+set_target_properties(DualSlideBootloader PROPERTIES SUFFIX ".elf")
+
+target_include_directories(DualSlideBootloader PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/chip"
+    "${CMAKE_CURRENT_LIST_DIR}/chip/cmsis"
+    "${CMAKE_CURRENT_LIST_DIR}/update"
+)
+
+target_compile_definitions(DualSlideBootloader PRIVATE
+    STM32H7A3xxQ
+    HSE_VALUE=8000000UL
+)
+
+target_compile_options(DualSlideBootloader PRIVATE
+    -Os
+    -g3
+    ${DS_CPU_OPTIONS}
+    -ffunction-sections
+    -fdata-sections
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+set(DS_BOOTLOADER_LINKER_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/bootloader/bootloader.ld")
+
+target_link_options(DualSlideBootloader PRIVATE
+    ${DS_CPU_OPTIONS}
+    "-T${DS_BOOTLOADER_LINKER_SCRIPT}"
+    -Wl,--gc-sections
+    -Wl,--print-memory-usage
+    "-Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/DualSlideBootloader.map"
+)
+
+set_target_properties(DualSlideBootloader PROPERTIES LINK_DEPENDS "${DS_BOOTLOADER_LINKER_SCRIPT}")
+
+target_link_libraries(DualSlideBootloader PRIVATE c nosys)

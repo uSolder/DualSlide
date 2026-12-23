@@ -1,11 +1,12 @@
 """Package a linked DualSlide game (ELF) as a .dsg game file.
 
 The layout is defined in firmware/games/game_file.h; this script writes
-format 1.0. Only the Python standard library is needed.
+format 1.0, with a DEPS chunk when the game needs assets (asset_file.h). Only the Python standard library is needed.
 
     python make_dsg.py --elf pong.elf --out pong.dsg --api-header game_api.h ^
         --id dualslide.pong --name Pong --version 1.0.0 ^
-        --author "Jack Herron" --description "Classic bat and ball."
+        --author "Jack Herron" --description "Classic bat and ball." ^
+        --asset dualslide.fonts.pixel-16@1.0.0:font
 
 The ELF must be linked at address zero with --emit-relocs (sdk/game.ld does
 this). Every absolute 32-bit address in the image becomes a relocation the
@@ -31,7 +32,19 @@ ARCHITECTURE_CORTEX_M7_HARD_FLOAT = 0x4648374D  # "M7HF"
 CHUNK_INFO = 0x4F464E49         # "INFO"
 CHUNK_CODE = 0x45444F43         # "CODE"
 CHUNK_RELOCATIONS = 0x4F4C4552  # "RELO"
+CHUNK_DEPENDENCIES = 0x53504544  # "DEPS"
 CHUNK_REQUIRED = 0x00000001
+
+MAX_DEPENDENCIES = 16
+DEPENDENCY_FORMAT = "<48sI4HI"          # GameFile_DependencyTypeDef, 64 bytes
+
+# firmware/games/asset_file.h
+ASSET_TYPES = {
+    "font": 0x544E4F46,    # "FONT"
+    "sound": 0x20444E53,   # "SND "
+    "sample": 0x204D4350,  # "PCM "
+    "data": 0x41544144,    # "DATA"
+}
 
 RELOCATION_ABSOLUTE_32 = 0
 RELOCATION_OFFSET_MASK = 0x0FFFFFFF
@@ -49,6 +62,7 @@ SUMMARY_BYTES = 1024
 ENTRY_SYMBOL = "DualSlideGame_Entry"
 
 assert struct.calcsize(HEADER_FORMAT) == 72
+assert struct.calcsize(DEPENDENCY_FORMAT) == 64
 
 # --------------------------------------------------------------------------
 # ELF
@@ -252,6 +266,19 @@ def align(value, alignment):
     return (value + alignment - 1) // alignment * alignment
 
 
+def parse_asset(text):
+    match = re.fullmatch(r"([a-z0-9]+(?:[.-][a-z0-9]+)+)@(\d+\.\d+\.\d+):([a-z]+)", text)
+    if not match:
+        fail(f"--asset '{text}' must look like dualslide.fonts.pixel-16@1.0.0:font")
+    identifier, version, kind = match.groups()
+    if kind not in ASSET_TYPES:
+        fail(f"--asset '{text}': the type must be one of {', '.join(ASSET_TYPES)}")
+    if len(identifier.encode("utf-8")) >= IDENTIFIER_SIZE:
+        fail(f"--asset '{text}': identifiers are at most {IDENTIFIER_SIZE - 1} bytes")
+    major, minor, patch = parse_version(version, f"--asset '{text}'")
+    return struct.pack(DEPENDENCY_FORMAT, identifier.encode("utf-8"), ASSET_TYPES[kind], major, minor, patch, 0, 0)
+
+
 def build_game_file(args):
     if not re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)+", args.id):
         fail(f"identifier '{args.id}' must be lower case words joined by dots or dashes, such as dualslide.pong")
@@ -275,25 +302,41 @@ def build_game_file(args):
     code = struct.pack(CODE_FORMAT, len(image), zero_size, entry, alignment) + bytes(image)
     relocation_data = b"".join(struct.pack("<I", (RELOCATION_ABSOLUTE_32 << 28) | offset) for offset in relocations)
 
+    dependencies = [parse_asset(text) for text in args.asset]
+    if len(dependencies) > MAX_DEPENDENCIES:
+        fail(f"a game may need at most {MAX_DEPENDENCIES} assets")
+    if len({entry[:IDENTIFIER_SIZE + 4] for entry in dependencies}) != len(dependencies):
+        fail("each asset may be named only once")
+    dependency_data = b"".join(dependencies)
+
+    # Games without assets have no DEPS chunk.
+    chunk_count = 4 if dependencies else 3
+
     header_size = struct.calcsize(HEADER_FORMAT)
     chunk_table_offset = header_size
-    info_offset = chunk_table_offset + 3 * struct.calcsize(CHUNK_FORMAT)
-    code_offset = align(info_offset + len(info), 8)
+    info_offset = chunk_table_offset + chunk_count * struct.calcsize(CHUNK_FORMAT)
+    dependency_offset = align(info_offset + len(info), 4)
+    code_offset = align(dependency_offset + len(dependency_data), 8)
     relocation_offset = align(code_offset + len(code), 4)
     file_size = relocation_offset + len(relocation_data)
 
     if info_offset + len(info) > SUMMARY_BYTES:
         fail("the header and INFO chunk must fit in the first 1 KB")
 
-    chunks = b"".join([
+    chunk_list = [
         struct.pack(CHUNK_FORMAT, CHUNK_INFO, CHUNK_REQUIRED, info_offset, len(info)),
         struct.pack(CHUNK_FORMAT, CHUNK_CODE, CHUNK_REQUIRED, code_offset, len(code)),
         struct.pack(CHUNK_FORMAT, CHUNK_RELOCATIONS, CHUNK_REQUIRED, relocation_offset, len(relocation_data)),
-    ])
+    ]
+    if dependencies:
+        # Required: firmware without assets must not run the game, and says it needs an update.
+        chunk_list.append(struct.pack(CHUNK_FORMAT, CHUNK_DEPENDENCIES, CHUNK_REQUIRED, dependency_offset, len(dependency_data)))
+    chunks = b"".join(chunk_list)
 
     body = bytearray(file_size)
     body[chunk_table_offset:chunk_table_offset + len(chunks)] = chunks
     body[info_offset:info_offset + len(info)] = info
+    body[dependency_offset:dependency_offset + len(dependency_data)] = dependency_data
     body[code_offset:code_offset + len(code)] = code
     body[relocation_offset:relocation_offset + len(relocation_data)] = relocation_data
 
@@ -305,7 +348,7 @@ def build_game_file(args):
                            ARCHITECTURE_CORTEX_M7_HARD_FLOAT, api_major, api_minor,
                            *minimum_firmware, 0,
                            *game_version, 0,
-                           chunk_table_offset, 3, memory_size, 0, 0, 0)
+                           chunk_table_offset, chunk_count, memory_size, 0, 0, 0)
 
     body[0:header_size] = header(0)
     crc = zlib.crc32(bytes(body[24:])) & 0xFFFFFFFF
@@ -315,7 +358,8 @@ def build_game_file(args):
         file.write(body)
 
     print(f"{args.out}: {args.name} {args.version}, {len(image)} bytes of image, {zero_size} zeroed, "
-          f"{len(relocations)} relocations, {memory_size // 1024 + 1} KB in memory, API {api_major}.{api_minor}")
+          f"{len(relocations)} relocations, {memory_size // 1024 + 1} KB in memory, API {api_major}.{api_minor}"
+          + (f", {len(dependencies)} assets" if dependencies else ""))
 
 
 def main():
@@ -328,6 +372,8 @@ def main():
     parser.add_argument("--version", required=True, help="game version, such as 1.0.0")
     parser.add_argument("--author", default="", help="who made the game")
     parser.add_argument("--description", default="", help="one or two sentences about the game")
+    parser.add_argument("--asset", action="append", default=[],
+                        help="an asset the game needs, as IDENTIFIER@MAJOR.MINOR.PATCH:TYPE (font, sound, sample or data); repeatable")
     build_game_file(parser.parse_args())
 
 

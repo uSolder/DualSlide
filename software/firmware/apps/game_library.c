@@ -206,8 +206,11 @@ uint16_t GameLibrary_Scan(void)
 
     if(!FAT_Mount())
     {
+        AssetLibrary_Unload();
         return 0U;
     }
+
+    (void)AssetLibrary_Scan();
 
     while(FAT_NextFile(&Position, &Game.File))
     {
@@ -218,7 +221,7 @@ uint16_t GameLibrary_Scan(void)
             continue;
         }
 
-        Game.Result = GameLoader_ReadSummary(&Game.File, &Game.Summary);
+        Game.Result = GameLoader_ReadSummary(&Game.File, &Game.Summary, &Game.AssetProblem);
 
         if(Game.Result == GAME_FILE_NOT_A_GAME)
         {
@@ -261,7 +264,14 @@ void GameLibrary_DrawProblem(const GameLibrary_GameTypeDef *Game, Render_TargetT
     uint32_t Index;
     int16_t Y;
 
-    GameFile_DescribeProblem(Game->Result, &Game->Summary, GameLoader_GetAvailableMemory(), Title, Detail);
+    if(Game->Result == GAME_FILE_ASSET_PROBLEM)
+    {
+        AssetLibrary_DescribeProblem(&Game->AssetProblem, Game->Summary.Info.Name, Title, Detail);
+    }
+    else
+    {
+        GameFile_DescribeProblem(Game->Result, &Game->Summary, GameLoader_GetAvailableMemory(), Title, Detail);
+    }
 
     Render_Box(Target, (int16_t)APP_MANAGER_SPLASH_SCREEN_X, (int16_t)APP_MANAGER_SPLASH_SCREEN_Y,
                APP_MANAGER_SPLASH_SCREEN_WIDTH, APP_MANAGER_SPLASH_SCREEN_HEIGHT, RENDER_DARK_GREY);

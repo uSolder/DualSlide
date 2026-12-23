@@ -10,6 +10,7 @@
  *   3. the load image, into game memory, then the zeroed memory is cleared
  *   4. the relocations, a piece at a time, each adding the load address to
  *      one word of the image
+ *   5. the assets the game names in its DEPS chunk (asset_library.h)
  */
 
 #include "game_loader.h"
@@ -38,6 +39,10 @@
 
 static uint8_t GameLoader_Buffer[GAME_LOADER_CHUNK_SIZE] __attribute__((aligned(4)));
 
+/* The game's assets, from its DEPS chunk. */
+static GameFile_DependencyTypeDef GameLoader_Dependencies[GAME_FILE_MAX_DEPENDENCIES] __attribute__((section(".dtcm")));
+static uint32_t GameLoader_DependencyCount;
+
 _Static_assert(GAME_LOADER_CHUNK_SIZE >= GAME_FILE_SUMMARY_BYTES, "The buffer must hold a summary");
 _Static_assert((GAME_LOADER_RELOCATION_BATCH * sizeof(uint32_t)) <= GAME_LOADER_CHUNK_SIZE, "Relocations must fit the buffer");
 
@@ -51,6 +56,38 @@ static uint32_t GameLoader_ReadStart(const FAT_FileTypeDef *File)
     uint32_t Size = (File->Size < GAME_FILE_SUMMARY_BYTES) ? File->Size : GAME_FILE_SUMMARY_BYTES;
 
     return FAT_Read(File, 0U, GameLoader_Buffer, Size) ? Size : 0U;
+}
+
+/*
+ * Reads the DEPS chunk, if any, into GameLoader_Dependencies. The buffer
+ * holds the start of the file, as GameLoader_ReadStart() left it.
+ */
+static bool GameLoader_ReadDependencies(const FAT_FileTypeDef *File, uint32_t StartSize, const GameFile_HeaderTypeDef *Header)
+{
+    GameFile_ChunkTypeDef Chunk;
+    uint32_t Index;
+
+    GameLoader_DependencyCount = 0U;
+
+    if(!GameFile_FindChunk(GameLoader_Buffer, StartSize, Header, GAME_FILE_CHUNK_DEPENDENCIES, &Chunk))
+    {
+        return true;
+    }
+
+    /* GameFile_ReadSummary() checked the size. */
+    if(!FAT_Read(File, Chunk.Offset, GameLoader_Dependencies, Chunk.Size))
+    {
+        return false;
+    }
+
+    GameLoader_DependencyCount = Chunk.Size / sizeof(GameFile_DependencyTypeDef);
+
+    for(Index = 0U; Index < GameLoader_DependencyCount; Index++)
+    {
+        GameLoader_Dependencies[Index].Identifier[GAME_FILE_IDENTIFIER_SIZE - 1U] = '\0';
+    }
+
+    return true;
 }
 
 static GameFile_ResultTypeDef GameLoader_CheckCrc(const FAT_FileTypeDef *File, const GameFile_HeaderTypeDef *Header)
@@ -135,7 +172,8 @@ uint32_t GameLoader_GetAvailableMemory(void)
     return GameMemory_GetSize();
 }
 
-GameFile_ResultTypeDef GameLoader_ReadSummary(const FAT_FileTypeDef *File, GameFile_SummaryTypeDef *Summary)
+GameFile_ResultTypeDef GameLoader_ReadSummary(const FAT_FileTypeDef *File, GameFile_SummaryTypeDef *Summary,
+                                              AssetLibrary_ProblemTypeDef *AssetProblem)
 {
     const uint32_t Size = GameLoader_ReadStart(File);
     GameFile_ResultTypeDef Result;
@@ -153,10 +191,23 @@ GameFile_ResultTypeDef GameLoader_ReadSummary(const FAT_FileTypeDef *File, GameF
         return Result;
     }
 
-    return GameFile_CheckCompatibility(Summary, GameLoader_GetAvailableMemory());
+    Result = GameFile_CheckCompatibility(Summary, GameLoader_GetAvailableMemory());
+
+    if(Result != GAME_FILE_OK)
+    {
+        return Result;
+    }
+
+    if(!GameLoader_ReadDependencies(File, Size, &Summary->Header))
+    {
+        return GAME_FILE_DAMAGED;
+    }
+
+    return AssetLibrary_Check(GameLoader_Dependencies, GameLoader_DependencyCount, AssetProblem) ? GAME_FILE_OK : GAME_FILE_ASSET_PROBLEM;
 }
 
-GameFile_ResultTypeDef GameLoader_Load(const FAT_FileTypeDef *File, const AppManager_AppTypeDef **Application)
+GameFile_ResultTypeDef GameLoader_Load(const FAT_FileTypeDef *File, const AppManager_AppTypeDef **Application,
+                                       AssetLibrary_ProblemTypeDef *AssetProblem)
 {
     uint8_t *Memory = GameMemory_GetAddress();
     const uint32_t MemorySize = GameMemory_GetSize();
@@ -170,8 +221,9 @@ GameFile_ResultTypeDef GameLoader_Load(const FAT_FileTypeDef *File, const AppMan
     uint32_t Size;
 
     *Application = NULL;
+    AssetLibrary_Unload();
 
-    Result = GameLoader_ReadSummary(File, &Summary);
+    Result = GameLoader_ReadSummary(File, &Summary, AssetProblem);
 
     if(Result != GAME_FILE_OK)
     {
@@ -222,6 +274,13 @@ GameFile_ResultTypeDef GameLoader_Load(const FAT_FileTypeDef *File, const AppMan
         return GAME_FILE_DAMAGED;
     }
 
+    /* Before the entry point, so the game can fetch its assets from the start. */
+    if(!AssetLibrary_Load(GameLoader_Dependencies, GameLoader_DependencyCount, AssetProblem))
+    {
+        memset(Memory, 0, Code.ImageSize);
+        return GAME_FILE_ASSET_PROBLEM;
+    }
+
     GameMemory_PrepareCode(Memory, Code.ImageSize + Code.ZeroSize);
 
     /* The entry offset carries the Thumb bit, so this is a callable address. */
@@ -235,6 +294,7 @@ GameFile_ResultTypeDef GameLoader_Load(const FAT_FileTypeDef *File, const AppMan
        ((Loaded->Palette != NULL) && (Loaded->PaletteCount > APP_MANAGER_SPLASH_PALETTE_ENTRY_COUNT)))
     {
         GameAPI_SetGame(NULL);
+        AssetLibrary_Unload();
         return GAME_FILE_REFUSED;
     }
 
