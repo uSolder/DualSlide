@@ -1,0 +1,91 @@
+# Builds the firmware and publishes it as a GitHub release when a version tag
+# (v1.2.3, matching software/firmware/system/firmware_version.h) is pushed.
+#
+# The release's firmware.json and DualSlideFirmware.bin are also copied onto
+# the firmware branch, in <tag>/ and latest/, where the website's pages can
+# fetch them (raw.githubusercontent.com allows it; release downloads do not):
+# software/docs/web-integration.md, "Firmware releases". Run it by hand
+# (Actions > Firmware release > Run workflow) to build without releasing.
+
+name: Firmware release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Arm toolchain
+        uses: carlosperate/arm-none-eabi-gcc-action@v1
+        with:
+          release: "14.2.Rel1"
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Build the bootloader and firmware
+        working-directory: software
+        run: |
+          cmake --preset embedded-debug
+          cmake --build --preset embedded-debug
+
+      - name: Package
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then TAG_ARGUMENT="--tag ${GITHUB_REF_NAME}"; fi
+          python3 software/tools/firmware_release.py --build software/build/embedded-debug/firmware --out release ${TAG_ARGUMENT}
+
+      - name: Keep the files with the run
+        uses: actions/upload-artifact@v4
+        with:
+          name: dualslide-firmware
+          path: release/
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            release/firmware.json \
+            release/DualSlideFirmware.bin \
+            release/DualSlideFirmware.elf \
+            release/DualSlideBootloader.elf \
+            --title "DualSlide ${GITHUB_REF_NAME}" \
+            --notes-file release/notes.md \
+            --latest
+
+      - name: Copy onto the firmware branch for the website
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git ls-remote --exit-code --heads "${REMOTE}" firmware > /dev/null; then
+            git clone --branch firmware --single-branch --depth 1 "${REMOTE}" mirror
+          else
+            git init -b firmware mirror
+            git -C mirror remote add origin "${REMOTE}"
+          fi
+          for FOLDER in "${GITHUB_REF_NAME}" latest; do
+            mkdir -p "mirror/${FOLDER}"
+            cp release/firmware.json release/DualSlideFirmware.bin "mirror/${FOLDER}/"
+          done
+          printf '%s\n' "# DualSlide firmware" "" \
+            "Built by .github/workflows/firmware-release.yml from each version tag: one folder per release, and latest/." \
+            "The website reads latest/firmware.json (software/docs/web-integration.md). Do not edit by hand." > mirror/README.md
+          cd mirror
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Firmware ${GITHUB_REF_NAME}"
+          git push origin firmware
