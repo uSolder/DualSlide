@@ -111,7 +111,6 @@ extern "C" {
 /** Sprite limits. */
 #define ASSET_FILE_SPRITE_MAX_SIDE          (128U)
 #define ASSET_FILE_SPRITE_MAX_FRAMES        (64U)
-#define ASSET_FILE_SPRITE_MAX_PIXEL_BYTES   (20480U)
 #define ASSET_FILE_SPRITE_MAX_SLOTS         (32U)   /* At 5 bits a pixel */
 #define ASSET_FILE_SPRITE_HEADER_SIZE       (16U)   /* Before the table, which has 1 << BitsPerPixel entries */
 

@@ -35,7 +35,7 @@ A reader must check every size and offset before using it: nothing may be read o
 | Asset types | FONT, SND, PCM (16-bit, 24000 Hz), DATA | adds SPR (small sprites, packed); PCM type version 2 adds IMA ADPCM and the rates 12000 and 8000 Hz |
 | A game's assets | Shared only, named by identifier | Shared (DEPS, now with a plain name) and private (ASET, inside the game file) |
 | Installing shared assets | The user copies `.dsa` files into ASSETS | Still possible. A game file can also carry them (BNDL), and the firmware installs them |
-| Long sounds and large fonts | Loaded into asset memory | IMA ADPCM samples over 16 KB play from the drive (6.5). Fonts over 16 KB are drawn from the drive (3.4) |
+| Sounds, fonts and sprites | Loaded into asset memory | Kept on the drive and read as they are played or drawn: samples (6.5), fonts (3.4) and sprites (4.4). Only headers and tables take asset memory |
 
 ## 3. Asset files (`.dsa`)
 
@@ -80,7 +80,7 @@ A reader refuses a file with FormatMajor other than 1. It reports "needs newer f
 
 | Type | Value | TypeVersion | Data |
 |---|---|---|---|
-| `FONT` | 0x544E4F46 | 1 | bitmap font, unchanged (`firmware/games/asset_file.h`); large ones are drawn from the drive, 3.4 |
+| `FONT` | 0x544E4F46 | 1 | bitmap font, unchanged (`firmware/games/asset_file.h`); drawn from the drive, 3.4 |
 | `SND ` | 0x20444E53 | 1 | synthesised sound, unchanged |
 | `PCM ` | 0x204D4350 | 2 (1 is still read) | recorded sound, section 6 |
 | `DATA` | 0x41544144 | 1 | bytes, for the game to interpret |
@@ -88,19 +88,19 @@ A reader refuses a file with FormatMajor other than 1. It reports "needs newer f
 
 Each type value is its four ASCII letters read as a little-endian u32. For example, `SPR ` is the bytes `53 50 52 20`.
 
-### 3.4 Large fonts are drawn from the drive
+### 3.4 Fonts are drawn from the drive
 
-The FONT data is unchanged. It is a 28-byte header, then the glyph table, an optional codepoint table and the bitmap. The header holds FirstCodepoint (u32), GlyphCount (u16), NominalSize, LineHeight, Ascent and Descent (u8 each), 2 reserved bytes, and then GlyphsOffset, CodepointsOffset, BitmapOffset and BitmapSize (u32 each). Firmware 1.2.0 doesn't load a large font's bitmap. It keeps the header and tables in asset memory and reads each glyph from the file as text is drawn.
+The FONT data is unchanged. It is a 28-byte header, then the glyph table, an optional codepoint table and the bitmap. The header holds FirstCodepoint (u32), GlyphCount (u16), NominalSize, LineHeight, Ascent and Descent (u8 each), 2 reserved bytes, and then GlyphsOffset, CodepointsOffset, BitmapOffset and BitmapSize (u32 each). Firmware 1.2.0 doesn't load a font's bitmap. It keeps the header and tables in asset memory and reads each glyph from the file as text is drawn.
 
-- **Which ones.** A font whose DataSize is more than 16,384 bytes and whose bitmap comes last: BitmapOffset + BitmapSize = DataSize, with the header and tables before it. `dsformat.build_font_data()` and the font generator always lay fonts out this way. A game's first 8 such fonts stream, in the load order of 6.5: shared assets in DEPS order, then private ones in ASET order. Any more are loaded whole. So is a large font whose bitmap is not last.
-- **Asset memory.** A streamed font uses its BitmapOffset (the header and tables), rounded up to a multiple of 32 bytes. For 95 characters that is about 1.2 KB, whatever the size of the type. A 160 px font of about 64 KB therefore uses about 1.2 KB instead of 64 KB.
+- **Which ones.** Every font whose bitmap comes last: BitmapOffset + BitmapSize = DataSize, with the header and tables before it. `dsformat.build_font_data()` and the font generator always lay fonts out this way. A font whose bitmap is not last is loaded whole. There is no limit on size or number.
+- **Asset memory.** A font uses its BitmapOffset (the header and tables), rounded up to a multiple of 32 bytes. For 95 characters that is about 1.2 KB, whatever the size of the type.
 - **What a game sees.** The same `Font` from `Assets_GetFont`. `Render_DrawText`, `Render_DrawTextAligned`, `Render_DrawTextf` and `Render_TextWidth` work as before. The glyph table and metrics stay in memory, so widths and layout never need the drive. The font's `bitmap` member doesn't point at the pixels, so a game must not read a font's pixels itself. None of the published games does.
-- **Cache.** The glyphs drawn are kept in a 24 KB cache, shared by every streamed font and holding at most 192 glyphs. The cache is in memory outside asset memory.
+- **Cache.** Glyphs and sprite frames (4.4) share a 24 KB cache holding at most 192 pieces. The cache is in memory outside asset memory.
   - The largest glyph there can be, 255 × 255 pixels, is 8,129 bytes.
   - A full screen of 160 px text (3 lines, about 35 characters) needs about 17 KB. It is read once and then drawn from the cache.
   - A glyph not in the cache is read from the drive while the text is drawn, in the main loop. That is one read of the glyph's own bytes, at most 8 KB (to be measured on the device).
   - Text that cycles through more glyphs than the cache holds still draws correctly, with more reads.
-- **Changes from a computer.** These are handled as for a long sound (6.5). After a write into the file, the whole file's CRC is checked before the next glyph is read from it. The check is done at once, in the frame that next draws a glyph the cache doesn't hold: that frame takes as long as one read of the file.
+- **Changes from a computer.** These are handled as for sounds (6.5). After a write into the asset's bytes, its CRC is checked before the next glyph is read from it. The check is done at once, in the frame that next draws a glyph the cache doesn't hold: that frame takes as long as one read of the asset.
   - If the file was changed, deleted, cut short or replaced, the font's glyphs are no longer drawn until the game is started again.
   - Its text keeps its place and width, and other text is not affected.
   - A glyph is never drawn from bytes that have not passed the check.
@@ -108,9 +108,9 @@ The FONT data is unchanged. It is a 28-byte header, then the glyph table, an opt
 
 ## 4. Sprites (SPR)
 
-A sprite is a small picture for details: a ship, a coin, an icon. DualSlide games draw their scenes with code, and sprites are not meant for backgrounds or whole screens. So a sprite is small: at most 128 × 128 pixels a frame, at most 32 colours, and at most 20,480 bytes of pixels (8 frames of 64 × 64 at 32 colours). It may hold several frames of the same size, for animation.
+A sprite is a small picture for details: a ship, a coin, an icon. DualSlide games draw their scenes with code, and sprites are not meant for backgrounds or whole screens. So a sprite is small: at most 128 × 128 pixels a frame and at most 32 colours. It may hold up to 64 frames of the same size, for animation. There is no other size limit: a sprite is loaded whole, so it only has to fit in asset memory (section 14) with the game's other assets.
 
-A sprite stays packed in asset memory, at 2, 4 or 5 bits a pixel. `Render_DrawSprite` (section 5) expands the pixels as it draws.
+A sprite stays packed, at 2, 4 or 5 bits a pixel, and stays on the drive (4.4). `Render_DrawSprite` (section 5) expands the pixels as it draws.
 
 ### 4.1 Data: 16-byte header, the colour table, then the pixels
 
@@ -129,12 +129,13 @@ A sprite stays packed in asset memory, at 2, 4 or 5 bits a pixel. `Render_DrawSp
 
 Each pixel is a slot number, and the slot's Table entry gives its colour. The table has one entry for each slot BitsPerPixel can reach, so a sprite with fewer colours carries a shorter table.
 
-- **Pixels.** Frame after frame. Each frame is Height rows, top row first. Each row is `RowBytes = ceil(Width × BitsPerPixel / 8)` bytes. A row is a stream of bits, lowest bit of each byte first: pixel x takes bits `x × BitsPerPixel` to `x × BitsPerPixel + BitsPerPixel − 1` of the row. At 2 and 4 bits no pixel crosses a byte, and the first pixel of a byte is in its lowest bits. At 5 bits a pixel may cross into the next byte. Its low bits are then the top bits of one byte, and its high bits the bottom bits of the next. Read a pixel as `((row[b] | row[b + 1] << 8) >> s) & (Slots − 1)`, with `b = x × BitsPerPixel / 8` and `s = x × BitsPerPixel % 8`; the second byte is only needed when `s + BitsPerPixel > 8`. Unused bits at the end of a row are 0. The pixels take exactly `FrameCount × Height × RowBytes` bytes, at most 20,480, and end exactly at the end of the data (PixelsOffset + that size = DataSize).
+- **Pixels.** Frame after frame. Each frame is Height rows, top row first. Each row is `RowBytes = ceil(Width × BitsPerPixel / 8)` bytes. A row is a stream of bits, lowest bit of each byte first: pixel x takes bits `x × BitsPerPixel` to `x × BitsPerPixel + BitsPerPixel − 1` of the row. At 2 and 4 bits no pixel crosses a byte, and the first pixel of a byte is in its lowest bits. At 5 bits a pixel may cross into the next byte. Its low bits are then the top bits of one byte, and its high bits the bottom bits of the next. Read a pixel as `((row[b] | row[b + 1] << 8) >> s) & (Slots − 1)`, with `b = x × BitsPerPixel / 8` and `s = x × BitsPerPixel % 8`; the second byte is only needed when `s + BitsPerPixel > 8`. Unused bits at the end of a row are 0. The pixels take exactly `FrameCount × Height × RowBytes` bytes and end exactly at the end of the data (PixelsOffset + that size = DataSize).
 - **Table.** The TransparentSlot's entry is 0. With Colours = 1 every entry is below 18 (`RENDER_STANDARD_COLOUR_COUNT`). With Colours = 0 the entries are numbers in the game's palette, which has at most 128 colours.
 - **A shared sprite (named in DEPS or carried in a bundle) must use standard colours (Colours = 1)**, because several games may use it, each with its own palette. Private sprites may use either.
 - **Standard colours in a game's palette.** When the game loads, the firmware gives each slot of a standard-colour sprite the nearest colour in the game's own palette: the palette number with the least `2·ΔR² + 4·ΔG² + 3·ΔB²` from the standard colour's RGB, the lowest number on a tie. This is the rule `Render_MakeShadeTable` already uses. A game without a palette of its own uses the standard palette, so nothing changes. `dsformat.sprite_colours()` is the reference.
 - The firmware refuses a sprite that breaks any rule above. It reads the pixels only within the sizes above, so it does not need to check each pixel.
-- In asset memory a sprite costs its DataSize, like any other asset. A 64 × 64 frame is 1,024 bytes of pixels with 4 colours, 2,048 with 16 and 2,560 with 32.
+- In asset memory a sprite costs only its header and colour table (PixelsOffset), rounded up to 32 bytes: 32 bytes at 2 or 4 bits a pixel, 64 at 5, however many frames it has (4.4). On the drive a 64 × 64 frame is 1,024 bytes of pixels with 4 colours, 2,048 with 16 and 2,560 with 32.
+
 - `make_dsa.py` stores a sprite at the fewest bits its slots need (see-through counts as a slot): 2 for up to 4 slots, 4 for up to 16, 5 for up to 32.
 
 ### 4.2 Example: `format-samples/sprite-arrow.dsa`
@@ -175,6 +176,13 @@ E0 B8 6A 1A 2D 0C                                  frame 0, row 0: 6 bytes a row
 
 Frame 0's row 0 holds slots 0, 7, 14, 21, 6, 13, 20, 5, 12. Pixel 1 (slot 7) is bits 5 to 9: the top 3 bits of `E0` (`111`) and the lowest 2 of `B8` (`00`), so `00111` = 7. `bad-sprite-bits.dsa` says 3 bits a pixel and must be refused.
 
+### 4.4 Sprites are drawn from the drive
+
+- **What stays in memory.** The header and colour table. Every frame stays in the file.
+- **Drawing.** `Render_DrawSprite` reads the frame it draws into the cache that fonts use (3.4), then draws it. A frame drawn again while it is still in the cache costs no read; a sprite entirely off the screen or outside the clip rectangle is never read. The largest frame, 128 × 128 at 5 bits, is 10,240 bytes, about 0.1 ms to read (to be measured on the device). Drawing more different frames in one frame than the cache holds still draws correctly, with a read for each.
+- **What a game sees.** The same `Render_SpriteTypeDef` from `Assets_GetSprite`, with its sizes and colours. Its `Pixels` member doesn't point at the pixels, so a game must not read an asset sprite's pixels itself; draw it with `Render_DrawSprite`. A sprite a game makes in code is drawn from its own memory as before.
+- **Changes from a computer.** As for fonts (3.4): after a write into the asset, its CRC is checked before the next frame is read; if it was changed, deleted, cut short or replaced, the sprite is no longer drawn until the game is started again.
+
 ## 5. Drawing a sprite
 
 ```
@@ -207,7 +215,7 @@ Sounds are mono. The mixer plays at 24,000 samples a second (`MIXER_SAMPLE_RATE_
 In type version 1, bytes 12 to 15 were one reserved u32 that was always 0, and SampleRate was always 24000. A version 1 file therefore reads as Encoding 0, and the firmware still accepts it. A version 1 file with any other rate is refused.
 
 - **PCM16:** SampleCount i16 values follow, taking 2 × SampleCount bytes.
-- **IMA ADPCM:** blocks follow, taking the number of bytes in 6.2. In asset memory a sound costs that many bytes (about a quarter of PCM16). The mixer decodes it as it plays.
+- **IMA ADPCM:** blocks follow, taking the number of bytes in 6.2 (about a quarter of PCM16). The mixer decodes it as it plays. Samples of either encoding take no asset memory (6.5).
 
 ### 6.2 IMA ADPCM blocks
 
@@ -263,18 +271,27 @@ s[i] + ((s[i+1] - s[i]) * phase) / step        division rounds towards zero, as 
 
 `dsformat.play_sample()` is the reference. `sample-12000.dsa`, `sample-8000.dsa` and `sample-adpcm-8000.dsa` hold the samples of 6.3 at the lower rates. `expected.json` lists what the mixer plays for each, once and looped. For example, `sample-8000.dsa` starts `0, 333, 666, 1000, 1333, 1666, 2000, 1667, 1334, 1000`. `bad-rate.dsa` says 16000 Hz and must be refused.
 
-### 6.5 Long sounds play from the drive
+### 6.5 Sounds play from the drive
 
-A long IMA ADPCM sample is not loaded into asset memory. The firmware plays it from its file on the drive, a few blocks ahead of the sound.
+No sample is loaded into asset memory. The firmware plays each one from its file on the drive, a few blocks ahead of the sound.
 
-- **Which ones.** A sample (type version 2) whose Encoding is IMA ADPCM and whose DataSize is more than 16,384 bytes. That is about 2.7 s at 24000 Hz, 5.5 s at 12000 Hz and 8.2 s at 8000 Hz. A game's first 16 such samples stream. Shared assets come first, in DEPS order, then private ones, in ASET order. Any more are loaded like every other asset. PCM16 samples are always loaded.
-- **What a game sees.** The same `Mixer_SoundTypeDef` (section 13), with `Samples` NULL. `Mixer_PlaySound` plays it like any other sound, looped or not, on any channel, and two channels may play the same one. A game cannot read a streamed sound's samples. A game that reads samples itself must skip a sound whose `Samples` is NULL.
-- **How many at once.** There are 8 streams: one for each application channel (6) and 2 spare. Each `Mixer_PlaySound` of a streamed sound takes a free stream. The stream it replaces, or one `Mixer_Stop` ended, is free again after the next audio buffer (at most 11 ms). So with every channel playing a streamed sound, two can be started again in the same frame, and more fail until the next frame (`Mixer_PlaySound` returns false). Restarting one sound every frame always works.
-- **Frame rate.** Each frame the firmware reads ahead up to 16 ADPCM blocks (4,096 samples) per stream. A game that keeps its frame rate is never short of sound. The longest frame that leaves no gap is about 170 ms at 24000 Hz, 320 ms at 12000 Hz and 480 ms at 8000 Hz (about 6, 3 and 2 frames a second). A longer frame leaves a short silence, and the sound carries on where it was.
-- **Drive reading.** 132 bytes per 256 samples: 12,375 B/s at 24000 Hz, 6,188 B/s at 12000 Hz and 4,125 B/s at 8000 Hz.
+- **Which ones.** Every sample, PCM16 or IMA ADPCM, of any length. There is no limit on how many a game has.
+- **What a game sees.** The same `Mixer_SoundTypeDef` (section 13), with `Samples` NULL. `Mixer_PlaySound` plays it like any other sound, looped or not, on any channel, and two channels may play the same one. A game cannot read an asset sound's samples. A game that reads samples itself must skip a sound whose `Samples` is NULL. Sounds a game makes in code play from its own memory as before.
+- **How many at once.** There are 12 streams: two for each application channel (6). Each `Mixer_PlaySound` of an asset sound takes a free stream. The stream it replaces, or one `Mixer_Stop` ended, is free again after the next audio buffer (at most 11 ms). So every channel can start a sound again in the same frame, and again in the next.
+- **Starting.** The first blocks are read when the game calls `Mixer_PlaySound`, so the sound starts with the next audio buffer, as one in memory would.
+- **Frame rate.** Each frame the firmware fills each stream's 4 KB buffer: 31 ADPCM blocks (7,936 samples) or 2,048 PCM16 samples. A game that keeps its frame rate is never short of sound. The longest frame that leaves no gap:
+
+  | Rate | IMA ADPCM | PCM16 |
+  |---|---|---|
+  | 24000 Hz | about 330 ms | about 70 ms |
+  | 12000 Hz | about 640 ms | about 150 ms |
+  | 8000 Hz | about 960 ms | about 220 ms |
+
+  A longer frame leaves a short silence, and the sound carries on where it was. A game that may run slower than about 15 frames a second should use ADPCM or a lower rate.
+- **Drive reading.** ADPCM: 132 bytes per 256 samples, 12,375 B/s at 24000 Hz, 6,188 B/s at 12000 Hz and 4,125 B/s at 8000 Hz. PCM16: 48,000, 24,000 and 16,000 B/s.
 - **Changes from a computer.** The drive stays writable while a game runs, so the firmware notices every write.
   - A write to the directory or the FAT that leaves the file's entry and cluster chain unchanged costs nothing. This covers what a computer writes when plugged in.
-  - A write into the file's own clusters starts a CRC check of the whole asset file: 32 KB per frame, about 0.17 s for a 300 KB file at 60 frames a second. Meanwhile the sound plays what it had read ahead and then waits in silence. At 60 frames a second the read-ahead covers the check of a file up to about 300 KB, so nothing is heard. At 30 frames a second, a 300 KB file is silent for about 160 ms.
+  - A write into an asset's own bytes starts a CRC check of that asset: 32 KB per frame, about 0.17 s for a 300 KB asset at 60 frames a second. Other assets in the same file (a game's private assets) are checked only if the write touched them. Meanwhile the sound plays what it had read ahead and then waits in silence.
   - If the file was changed, deleted, cut short or replaced (even by an asset of the same size), the sound stops and `Mixer_PlaySound` refuses it until the game is started again. Nothing read after a change is played before its check has passed.
 
 ## 7. Game files (`.dsg`) format 2.0
@@ -473,7 +490,7 @@ The fonts that games used to get from the firmware are now ordinary shared asset
 - **Removed:** `GameAPI_TypeDef.Fonts` and `GameAPI_FontsTypeDef`. A game that used `API->Fonts->SystemFont16` lists `dualslide.system.font-16` in its assets and calls `API->Assets->GetFont("dualslide.system.font-16")`. The SDK's `system_font.h`, `system_font_bold.h`, `open_sans.h` and `open_sans_bold.h` are removed.
 - **Added** at the end of `GameAPI_AssetsTypeDef`:
   `const Render_SpriteTypeDef *(*GetSprite)(const char *Identifier);`
-  It returns the sprite, or NULL. Its colours are already the game's palette numbers (4.1).
+  It returns the sprite, or NULL. Its colours are already the game's palette numbers (4.1). Its frames stay on the drive (4.4).
 - **Added** at the end of `GameAPI_RenderTypeDef`: `DrawSprite`, section 5.
 - **Added** to `render.h`, for sprites from assets or made in code:
 
@@ -489,11 +506,11 @@ The fonts that games used to get from the firmware are now ordinary shared asset
       Render_ColourIndexTypeDef Colours[32];  /* palette number of each slot; slots past 2^BitsPerPixel unused */
   } Render_SpriteTypeDef;
   ```
-- **Changed:** `Mixer_SoundTypeDef` gains two members after SampleCount (and for a long sample from `Assets_GetSample`, `Samples` is NULL: it plays from the drive, section 6.5):
+- **Changed:** `Mixer_SoundTypeDef` gains two members after SampleCount (and for every sample from `Assets_GetSample`, `Samples` is NULL: it plays from the drive, section 6.5):
   `uint16_t Encoding;` /* MIXER_ENCODING_PCM16 (0) or MIXER_ENCODING_IMA_ADPCM (1) */
   `uint16_t SampleRate;` /* 24000, 12000 or 8000; 0 means 24000 */
   SampleCount counts recorded samples. `Mixer_PlaySound` refuses any other rate. For ADPCM, `Samples` points to the blocks of section 6.2, not to 16-bit samples. A game that builds its own sound in code and leaves both 0 gets PCM16 at 24000 Hz, as before. A game that reads a sound's samples itself must check Encoding first.
-- `Assets_GetFont` returns a `Font` as before. For a large font drawn from the drive (3.4), its `bitmap` member doesn't point at the pixels; draw it with the `Render` text functions.
+- `Assets_GetFont` returns a `Font` as before. For a font drawn from the drive (3.4), its `bitmap` member doesn't point at the pixels; draw it with the `Render` text functions. Likewise an asset sprite's `Pixels` (4.4).
 - All `Get…` functions look in the game's private assets first and then in its DEPS assets. Only assets named in one of the two can be found.
 
 ## 14. Limits
@@ -504,16 +521,25 @@ The fonts that games used to get from the firmware are now ordinary shared asset
 | Shared assets per game (DEPS) | 16 |
 | Private assets per game (ASET) | 64 |
 | Assets per bundle | 16 |
-| Sprite | 1 to 128 pixels on each side, 1 to 64 frames, up to 32 colours, 20,480 bytes of pixels |
+| Sprite | 1 to 128 pixels on each side, 1 to 64 frames, up to 32 colours; no byte limit beyond asset memory |
 | Asset memory per game | 121,152 B, see below |
 | Game memory (code and data, MemorySize) | 172,032 B (168 KiB) |
 | Identifier | 47 bytes |
 | Name | 31 bytes |
 | Sample rate | 24000, 12000 or 8000 Hz, mono; played at 24000 Hz |
-| Samples played from the drive | 16 per game; any 6 at once (section 6.5) |
-| Fonts drawn from the drive | 8 per game (section 3.4) |
+| Samples, fonts and sprites on the drive | No limit beyond the asset counts; 6 sounds at once, one per channel (sections 3.4, 4.4, 6.5) |
 
-**Asset memory.** All of a running game's assets, shared and private, share 121,152 B, as the 1.2.0 build measures it. That is 9,376 B more than the 111,776 B of 1.1, because the firmware's asset tables now live in other memory. It keeps a 52-byte record for each of up to 80 loaded assets (16 shared + 64 private). The record holds a CRC of the identifier instead of the identifier's text, so no two assets of one game may have the same identifier CRC. `make_dsg.py` checks this, and the firmware refuses such a game as damaged. Each asset uses its DataSize rounded up to a multiple of 32 bytes, whatever its type: ADPCM samples and sprites stay packed, and nothing needs extra room while loading. There are two exceptions. A sample that plays from the drive (section 6.5) uses no asset memory. A font drawn from the drive (section 3.4) uses only its BitmapOffset, rounded up to a multiple of 32 bytes. Read-ahead buffers and the glyph cache live in other memory that every game shares. `dsformat.asset_memory()` applies the rule to a game's assets in load order.
+**Asset memory.** All of a running game's assets, shared and private, share 121,152 B, as the 1.2.0 build measures it. The firmware keeps a 52-byte record for each of up to 80 loaded assets (16 shared + 64 private), in other memory. The record holds a CRC of the identifier instead of the identifier's text, so no two assets of one game may have the same identifier CRC. `make_dsg.py` checks this, and the firmware refuses such a game as damaged. Each asset uses, rounded up to a multiple of 32 bytes:
+
+| Asset | Asset memory |
+|---|---|
+| Sample (PCM), either encoding | 0 |
+| Font whose bitmap comes last | BitmapOffset (its header and tables) |
+| Font whose bitmap is not last | DataSize |
+| Sprite | PixelsOffset (16 + its colour slots): 32 bytes at 2 or 4 bits, 64 at 5 |
+| Sound (SND), data (DATA) | DataSize |
+
+Nothing needs extra room while loading. The read-ahead buffers and the glyph and frame cache live in other memory that every game shares. `dsformat.memory_cost()` gives one asset's figure and `dsformat.asset_memory()` the total.
 
 `make_dsg.py` prints the total and refuses a game that does not fit.
 
@@ -543,5 +569,5 @@ The fonts that games used to get from the firmware are now ordinary shared asset
 - Offer each game as its bundled `.dsg`. Copying that one file onto the drive and ejecting it installs everything the game needs. There is nothing else to copy.
 - To show what a game needs, read its DEPS Names. To show what is installed, read the Info Names of the files in `ASSETS`.
 - Firmware 1.1 shows "needs newer firmware" for every format 2 game. Before copying a game, check `firmware=` in DSINFO.TXT (web-integration.md, section 7), and offer the firmware update first if it is below 1.2.0.
-- Replacing or deleting an asset file while a game is running stops any long sound playing from it (section 6.5), and any large font drawn from it is no longer drawn (section 3.4). Copy files while no game is running, or expect the game to need a restart.
+- Replacing or deleting an asset file while a game is running stops any sound playing from it (section 6.5), and its fonts and sprites are no longer drawn (sections 3.4 and 4.4). Copy files while no game is running, or expect the game to need a restart.
 - A bundled `.dsg` becomes shorter on the drive after installation. Comparing its first FileSize bytes with the download tells you whether it is the same game.

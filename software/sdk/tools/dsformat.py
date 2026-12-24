@@ -238,7 +238,6 @@ SPRITE_HEADER = "<HHHBBBBHI"               # 16 bytes, then the table: one byte 
 SPRITE_BITS = (2, 4, 5)                    # 4, 16 or 32 slots
 SPRITE_MAX_SIDE = 128
 SPRITE_MAX_FRAMES = 64
-SPRITE_MAX_PIXEL_BYTES = 20480
 SPRITE_GAME_PALETTE = 0
 SPRITE_STANDARD_COLOURS = 1
 SPRITE_NO_TRANSPARENT = 0xFF
@@ -324,8 +323,6 @@ def read_sprite(data):
         raise FormatError("standard colour out of range")
     row = sprite_row_bytes(width, bits)
     size = count * height * row
-    if size > SPRITE_MAX_PIXEL_BYTES:
-        raise FormatError("sprite has too many pixels")
     if offset != sprite_pixels_offset(bits) or offset + size != len(data):
         raise FormatError("pixels don't follow the table, or don't fill the data exactly")
     frames = []
@@ -488,35 +485,34 @@ BUNDLE_HEADER = "<IIIIII"               # 24 bytes
 ASSET_MEMORY_BYTES = 121152
 
 
-STREAM_THRESHOLD_BYTES = 16384         # clip_stream.h: longer IMA ADPCM samples play from the drive
-MAX_STREAMED_SAMPLES = 16               # A game's first 16 such samples, in load order
-FONT_STREAM_THRESHOLD_BYTES = 16384     # font_stream.h: larger fonts, bitmap last, are drawn from the drive
-MAX_STREAMED_FONTS = 8                  # A game's first 8 such fonts, in load order
-
-
 def loaded_size(asset):
-    """Bytes an asset uses in asset memory when loaded, for read_asset()'s result. Everything stays as stored,
-    sprites included. A sample that streams (streams_from_drive) uses none, and a font that streams
-    (font_streams_from_drive) only streamed_font_size(); see asset_memory()."""
+    """Bytes the asset would take loaded whole: its data, aligned. Only data, music and fonts whose bitmap
+    is not last are loaded whole; memory_cost() gives what every asset really takes."""
     return align(len(asset["data"]), 32)
 
 
 def streams_from_drive(asset):
-    """Whether the firmware may play this sample from the drive instead of loading it: an IMA ADPCM sample
-    (type version 2) with more than STREAM_THRESHOLD_BYTES of data."""
+    """Whether this is a sample, which the firmware always plays from the drive (clip_stream.h)."""
     data = asset["data"]
-    return (asset["type"] == TYPE_SAMPLE and asset["type_version"] >= 2 and len(data) > STREAM_THRESHOLD_BYTES
-            and struct.unpack_from(SAMPLE_HEADER, data)[3] == IMA_ADPCM)
+    return (asset["type"] == TYPE_SAMPLE and len(data) >= struct.calcsize(SAMPLE_HEADER)
+            and struct.unpack_from(SAMPLE_HEADER, data)[3] in (PCM16, IMA_ADPCM))
 
 
 def font_streams_from_drive(asset):
-    """Whether the firmware may draw this font from the drive instead of loading it whole: a font with more than
-    FONT_STREAM_THRESHOLD_BYTES of data whose bitmap comes last, after the header and tables."""
+    """Whether the firmware draws this font from the drive (draw_stream.h): any font whose bitmap comes last,
+    after the header and tables. Others are loaded whole."""
     data = asset["data"]
-    if asset["type"] != TYPE_FONT or len(data) <= FONT_STREAM_THRESHOLD_BYTES or len(data) < struct.calcsize(FONT_HEADER):
+    if asset["type"] != TYPE_FONT or len(data) < struct.calcsize(FONT_HEADER):
         return False
     bitmap_offset, bitmap_size = struct.unpack_from(FONT_HEADER, data)[9:11]
     return struct.calcsize(FONT_HEADER) <= bitmap_offset <= len(data) and bitmap_size == len(data) - bitmap_offset
+
+
+def sprite_streams_from_drive(asset):
+    """Whether this is a sprite, which the firmware always draws from the drive (draw_stream.h)."""
+    data = asset["data"]
+    return (asset["type"] == TYPE_SPRITE and len(data) >= struct.calcsize(SPRITE_HEADER)
+            and struct.calcsize(SPRITE_HEADER) <= struct.unpack_from(SPRITE_HEADER, data)[-1] <= len(data))
 
 
 def streamed_font_size(asset):
@@ -524,22 +520,27 @@ def streamed_font_size(asset):
     return align(struct.unpack_from(FONT_HEADER, asset["data"])[9], 32)
 
 
+def memory_cost(asset):
+    """Bytes of asset memory the asset takes in firmware 1.2.0, aligned to 32: none for a sample, the header
+    and tables for a font whose bitmap comes last, the header and colour table for a sprite, and the whole
+    data for anything else (data, music, fonts whose bitmap is not last)."""
+    if streams_from_drive(asset):
+        return 0
+    if font_streams_from_drive(asset):
+        return streamed_font_size(asset)
+    if sprite_streams_from_drive(asset):
+        return align(struct.unpack_from(SPRITE_HEADER, asset["data"])[-1], 32)
+    return loaded_size(asset)
+
+
 def asset_memory(assets, slots_taken=0, font_slots_taken=0):
-    """(bytes, streamed) for a game's assets in the order the firmware loads them: shared ones in DEPS order,
-    then private ones in ASET order. The first MAX_STREAMED_SAMPLES - slots_taken samples that stream use no
-    asset memory, and the first MAX_STREAMED_FONTS - font_slots_taken fonts that stream use only
-    streamed_font_size(); every other asset uses loaded_size(). streamed counts both. slots_taken and
-    font_slots_taken are the samples and fonts the game needs but does not carry, which may take places first."""
-    total, samples, fonts = 0, 0, 0
-    for asset in assets:
-        if samples + slots_taken < MAX_STREAMED_SAMPLES and streams_from_drive(asset):
-            samples += 1
-        elif fonts + font_slots_taken < MAX_STREAMED_FONTS and font_streams_from_drive(asset):
-            fonts += 1
-            total += streamed_font_size(asset)
-        else:
-            total += loaded_size(asset)
-    return total, samples + fonts
+    """(bytes, streamed) for a game's assets: the sum of memory_cost(), and how many of them are read from the
+    drive. Nothing limits how many stream; slots_taken and font_slots_taken are ignored, kept for callers."""
+    del slots_taken, font_slots_taken
+    total = sum(memory_cost(asset) for asset in assets)
+    streamed = sum(1 for asset in assets
+                   if streams_from_drive(asset) or font_streams_from_drive(asset) or sprite_streams_from_drive(asset))
+    return total, streamed
 
 
 def build_dependencies(entries):

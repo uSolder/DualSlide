@@ -1,12 +1,14 @@
 /**
  * @file clip_stream.h
- * @brief Long recorded sounds played straight from the drive.
+ * @brief Recorded sounds played straight from the drive.
  *
- * A game's long IMA ADPCM samples are not loaded into asset memory. The asset
- * library registers each one here, and Mixer_PlaySound() plays it through a
- * stream: a ring of CLIP_STREAM_RING_BLOCKS ADPCM blocks that the main loop
- * keeps filled from the file (ClipStream_Service()) and the audio context
- * plays from. The audio context never reads the drive.
+ * A game's recorded samples (PCM assets, 16-bit PCM or IMA ADPCM) are not
+ * loaded into asset memory. The asset library registers each one here, and
+ * Mixer_PlaySound() plays it through a stream: a ring of
+ * CLIP_STREAM_RING_BYTES holding whole blocks (an ADPCM block, or
+ * CLIP_STREAM_PCM_BLOCK_SAMPLES 16-bit samples) that the main loop keeps
+ * filled from the file (ClipStream_Service()) and the audio context plays
+ * from. The audio context never reads the drive.
  *
  * While a game runs, a computer may still write to the drive. asset_watch.h
  * notes every write and checks again what it touched. A stream whose file is
@@ -21,6 +23,7 @@
 #ifndef CLIP_STREAM_H
 #define CLIP_STREAM_H
 
+#include "adpcm.h"
 #include "asset_watch.h"
 #include "fat_reader.h"
 #include "mixer.h"
@@ -32,25 +35,41 @@
 extern "C" {
 #endif
 
-/** IMA ADPCM samples with more data bytes than this stream; smaller ones are loaded. */
-#define CLIP_STREAM_THRESHOLD_BYTES         (16384U)
-
-/** Most streamed samples one game has; any more are loaded like short ones. */
-#define CLIP_STREAM_MAX_CLIPS               (16U)
+/** Most samples one game has: every asset it may have. */
+#define CLIP_STREAM_MAX_CLIPS               ASSET_WATCH_MAX_ASSETS
 
 /**
- * Streams: one for each application channel (mixer.h), and two more so that a
- * channel can start again while the audio context lets go of its old stream.
+ * Streams: two for each application channel (mixer.h), so that every channel
+ * can start a sound again in the same frame while the audio context lets go of
+ * its old stream.
  */
-#define CLIP_STREAM_MAX_STREAMS             (MIXER_APPLICATION_CHANNEL_COUNT + 2U)
+#define CLIP_STREAM_MAX_STREAMS             (MIXER_APPLICATION_CHANNEL_COUNT * 2U)
 
-/** ADPCM blocks (adpcm.h) each stream holds. */
-#define CLIP_STREAM_RING_BLOCKS             (16U)
+/**
+ * Bytes of blocks each stream holds: 31 ADPCM blocks (7,936 samples, a third
+ * of a second at 24000 Hz), or 16 blocks of 16-bit samples (2,048 samples).
+ */
+#define CLIP_STREAM_RING_BYTES              (4096U)
+
+/** Samples in a block of a 16-bit PCM stream; an ADPCM stream's blocks are ADPCM_BLOCK_SAMPLES. */
+#define CLIP_STREAM_PCM_BLOCK_SAMPLES       (128U)
 
 /** Bytes of CRC checking done per ClipStream_Service() call (asset_watch.h). */
 #define CLIP_STREAM_CHECK_BYTES_PER_SERVICE ASSET_WATCH_CHECK_BYTES_PER_SERVICE
 
 typedef struct ClipStream_Stream ClipStream_StreamTypeDef;
+
+/** Samples in each block of a stream of Encoding (MIXER_ENCODING_*). */
+static inline uint32_t ClipStream_BlockSamples(uint16_t Encoding)
+{
+    return (Encoding == MIXER_ENCODING_IMA_ADPCM) ? ADPCM_BLOCK_SAMPLES : CLIP_STREAM_PCM_BLOCK_SAMPLES;
+}
+
+/** Bytes of each block of a stream of Encoding (MIXER_ENCODING_*). */
+static inline uint32_t ClipStream_BlockBytes(uint16_t Encoding)
+{
+    return (Encoding == MIXER_ENCODING_IMA_ADPCM) ? ADPCM_BLOCK_SIZE : (CLIP_STREAM_PCM_BLOCK_SAMPLES * 2U);
+}
 
 /** Where a streamed sample's file is, as the asset library found it. */
 typedef struct
@@ -60,8 +79,9 @@ typedef struct
     uint32_t Base;                          /* Where the asset file starts in File */
     uint32_t AssetSize;                     /* The asset file's size */
     uint32_t FileCRC;                       /* The asset file's CRC, as its header gives it */
-    uint32_t SamplesStart;                  /* Where the ADPCM blocks start in File */
+    uint32_t SamplesStart;                  /* Where the samples or ADPCM blocks start in File */
     uint32_t SampleCount;
+    uint16_t Encoding;                      /* MIXER_ENCODING_* */
 } ClipStream_SourceTypeDef;
 
 /**

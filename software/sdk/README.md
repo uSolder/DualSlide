@@ -115,9 +115,10 @@ python tools/make_dsa.py data   --file level1.bin --out LEVEL1.DSA --id mygame.l
 ```
 
 - Sprites hold up to 64 frames of up to 128 by 128 pixels, side by side in
-  the PNG, and 20,480 bytes of pixels in all. They have up to 32 colours,
-  one of which can be see-through, and are stored at 2, 4 or 5 bits a pixel,
-  whichever their colours need: 8 frames of 64 by 64 fit at 32 colours. `--colours
+  the PNG. They have up to 32 colours, one of which can be see-through, and
+  are stored at 2, 4 or 5 bits a pixel, whichever their colours need. A sprite
+  stays on the drive (below), so even 64 frames of 128 by 128 cost only 32 or
+  64 bytes of asset memory. `--colours
   game` uses the game's own palette, given in order as a JSON list of
   `"#RRGGBB"`. `--colours standard` uses the firmware's 18 standard colours
   and is required for shared sprites; the DualSlide maps them to the nearest
@@ -129,57 +130,64 @@ python tools/make_dsa.py data   --file level1.bin --out LEVEL1.DSA --id mygame.l
   ending in `.DSA`.
 
 Asset memory is separate from game memory: 121,152 bytes, which every loaded
-asset shares, each taking its data size rounded up to 32 bytes (long sounds
-and large fonts, below, take less).
-`make_dsg.py` refuses a game whose assets don't fit. The file layouts are in
-`../docs/file-formats.md`.
+asset shares. Sounds, fonts and sprites stay on the drive and are read as they
+are played or drawn, so they take little or none of it:
 
-### Long sounds
+| Asset | Asset memory (rounded up to 32 bytes) |
+|---|---|
+| Sample, PCM16 or ADPCM | none |
+| Font | its header and glyph tables: about 1.2 KB for the 95 ASCII characters, at any size |
+| Sprite | its header and colours: 32 bytes, or 64 at 32 colours |
+| Sound (`--json`), data | its whole data |
 
-A long `--adpcm` sample, one with more than 16,384 bytes of data, is not
-loaded. It plays straight from the drive and takes no asset memory. This
-applies to a game's first 16 such samples, counting shared assets in the
-order given to `make_dsg.py` and then private ones. `make_dsg.py` says how
-many there are. Such a sound's `Samples` is NULL, so play it with
-`Mixer_PlaySound` and don't read it yourself.
+`make_dsg.py` prints the total and refuses a game whose assets don't fit. The
+file layouts are in `../docs/file-formats.md`.
 
-| Rate | 16,384 B lasts | Drive read per second | Asset memory if it were loaded, per second | Slowest frame rate with no gap |
-|---|---|---|---|---|
-| 24000 Hz | 2.7 s | 12,375 B | 12,375 B | about 6 frames a second (170 ms) |
-| 12000 Hz | 5.5 s | 6,188 B | 6,188 B | about 3 (320 ms) |
-| 8000 Hz | 8.2 s | 4,125 B | 4,125 B | about 2 (480 ms) |
+### Sounds
 
-- A frame slower than that leaves a short silence; the sound then carries on
-  where it was.
-- All six game channels can play a streamed sound at once. Each start takes a
-  free stream, and the one it replaces is free again after the next audio
-  buffer. So with all six playing, at most two can be started again in the
-  same frame. `Mixer_PlaySound` returns false for the rest; try again next
-  frame.
+Every recorded sample plays straight from the drive. Its `Samples` is NULL,
+so play it with `Mixer_PlaySound` and don't read it yourself. All six game
+channels can play at once, and each can start a sound again in the same
+frame.
+
+The firmware reads ahead into a 4 KB buffer per sound, refilled every frame.
+A frame slower than the buffer lasts leaves a short silence; the sound then
+carries on where it was.
+
+| Rate | Slowest frame with no gap, `--adpcm` | Without `--adpcm` (PCM16) | Drive read per second, ADPCM / PCM16 |
+|---|---|---|---|
+| 24000 Hz | about 330 ms | about 70 ms | 12,375 B / 48,000 B |
+| 12000 Hz | about 640 ms | about 150 ms | 6,188 B / 24,000 B |
+| 8000 Hz | about 960 ms | about 220 ms | 4,125 B / 16,000 B |
+
+- A game that may drop below about 15 frames a second should use `--adpcm`
+  or a lower rate.
 - If someone changes or deletes the file on the drive while the game runs,
   the sound stops and won't play again until the game restarts.
-- A minute of music at 12000 Hz is 371 KB of drive space. For long
+- A minute of music at 12000 Hz is 371 KB of drive space as ADPCM. For long
   background music, consider notes on instruments instead (`music.h`): a
   song costs its note data plus one short recorded note per instrument,
   whatever its length, and it can be converted from a MIDI file.
 
-### Large fonts
+### Fonts and sprites
 
-A font with more than 16,384 bytes of data (`make_dsa.py font` says when) is
-drawn straight from the drive. Only its glyph table and metrics are loaded,
-about 1.2 KB for the 95 ASCII characters at any size. A 160 px font of about
-64 KB therefore costs about 1.2 KB of asset memory. This applies to a game's
-first 8 such fonts, counted in the same order as long sounds, and
-`make_dsg.py` counts them.
+Fonts and sprites are drawn straight from the drive. Only a font's glyph
+table and metrics, and a sprite's header and colours, are in memory; each
+glyph or frame is read when it is drawn, through a 24 KB cache that all of
+them share.
 
-- Use it with `Assets_GetFont` and the `Render` text functions as usual.
-  `Render_TextWidth` and layout never touch the drive. Don't read the font's
-  `bitmap` yourself; it doesn't point at the pixels.
-- Glyphs are cached in 24 KB shared by all large fonts, which holds a full
-  screen of 160 px text. A glyph that isn't cached is read when it is drawn.
-- If someone changes or deletes the font's file while the game runs, its
-  text is no longer drawn (it keeps its place and width) until the game
+- Use them with `Assets_GetFont`, `Assets_GetSprite`, the `Render` text
+  functions and `Render_DrawSprite` as usual. `Render_TextWidth` and layout
+  never touch the drive. Don't read a font's `bitmap` or an asset sprite's
+  `Pixels` yourself; they don't point at the pixels.
+- A glyph or frame drawn again while it is still cached costs nothing. One
+  that isn't is read when it is drawn: the largest frame, 128 by 128 at 32
+  colours, is 10,240 bytes. A sprite off the screen is never read.
+- If someone changes or deletes the file while the game runs, its text and
+  sprites are no longer drawn (text keeps its place and width) until the game
   restarts.
+- A font whose bitmap is not last is loaded whole. `make_dsa.py` always puts
+  it last.
 
 ## Streaming over USB
 

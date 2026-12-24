@@ -324,13 +324,10 @@ def check_assets(needs, shared, private):
             fail(f"'{identifier}' and '{seen[crc]}' have the same identifier CRC; rename one of them")
         seen[crc] = identifier
 
-    # DEPS lists needed assets first: each needed sample or font may take one of the streaming places.
-    taken = sum(1 for need in needs if need[1] == ds.TYPE_SAMPLE)
-    fonts_taken = sum(1 for need in needs if need[1] == ds.TYPE_FONT)
     carried = [asset for _, asset in shared + private]
-    total, streamed = ds.asset_memory(carried, taken, fonts_taken)
+    total, streamed = ds.asset_memory(carried)
     unknown = f", plus {len(needs)} needed asset(s) it does not carry" if needs else ""
-    streaming = f"; {streamed} long sample(s) and large font(s) are read from the drive" if streamed else ""
+    streaming = f"; {streamed} sample(s), font(s) and sprite(s) are read from the drive" if streamed else ""
     print(f"asset memory: {total} of {ds.ASSET_MEMORY_BYTES} bytes{unknown}{streaming}")
     if total > ds.ASSET_MEMORY_BYTES:
         fail(f"the assets need {total} bytes of asset memory; the DualSlide has {ds.ASSET_MEMORY_BYTES}")

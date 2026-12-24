@@ -20,7 +20,7 @@
 #include "assets.h"
 #include "asset_watch.h"
 #include "clip_stream.h"
-#include "font_stream.h"
+#include "draw_stream.h"
 #include "render.h"
 
 #include <stdbool.h>
@@ -68,8 +68,8 @@ typedef struct
     uint32_t LoadedSize;                    /* Bytes in asset memory */
     uint32_t PackedSize;                    /* Always 0: nothing needs extra room while loading */
     uint32_t IdentifierCrc;
-    bool Stream;                            /* A long ADPCM sample played from the drive (clip_stream.h), or a
-                                               large font drawn from it (font_stream.h) */
+    bool Stream;                            /* A sample played from the drive (clip_stream.h), or a font or
+                                               sprite drawn from it (draw_stream.h) */
     bool InAssetsFolder;                    /* A shared asset, in ASSETS */
 } AssetLibrary_CandidateTypeDef;
 
@@ -470,61 +470,72 @@ static AssetLibrary_ResultTypeDef AssetLibrary_AddPrivate(const AssetLibrary_Pri
 }
 
 /*
- * The samples that play from the drive instead of asset memory: IMA ADPCM
- * ones of more than CLIP_STREAM_THRESHOLD_BYTES of data, the first
- * CLIP_STREAM_MAX_CLIPS of them in load order (shared assets in DEPS order,
- * then private ones). They take no asset memory.
- *
- * And the fonts drawn from the drive: those of more than
- * FONT_STREAM_THRESHOLD_BYTES of data whose bitmap comes last, the first
- * FONT_STREAM_MAX_FONTS of them in load order. Only their header and tables,
- * the data before the bitmap, take asset memory.
+ * What stays on the drive instead of asset memory: every sample, which then
+ * takes no asset memory; every font whose bitmap comes last, of which only
+ * the header and tables (the data before the bitmap) take asset memory; and
+ * every sprite, of which only the header and colour table do.
  */
 static void AssetLibrary_ChooseStreams(void)
 {
-    uint32_t Streams = 0U;
-    uint32_t Fonts = 0U;
-
-    for(uint32_t Index = 0U; (Index < AssetLibrary_CandidateCount) && (Streams < CLIP_STREAM_MAX_CLIPS); Index++)
+    for(uint32_t Index = 0U; Index < AssetLibrary_CandidateCount; Index++)
     {
         AssetLibrary_CandidateTypeDef *Candidate = &AssetLibrary_Candidates[Index];
-        AssetFile_SampleTypeDef Sample;
+        const uint32_t DataStart = Candidate->Base + Candidate->DataOffset;
 
-        if((Candidate->Type != ASSET_FILE_TYPE_SAMPLE) || (Candidate->TypeVersion < 2U) ||
-           (Candidate->DataSize <= CLIP_STREAM_THRESHOLD_BYTES) || (Candidate->DataSize < sizeof(Sample)) ||
-           !FAT_Read(&Candidate->File, Candidate->Base + Candidate->DataOffset, &Sample, sizeof(Sample)) ||
-           (Sample.Encoding != MIXER_ENCODING_IMA_ADPCM))
+        switch(Candidate->Type)
         {
-            continue;
+            case ASSET_FILE_TYPE_SAMPLE:
+            {
+                AssetFile_SampleTypeDef Sample;
+
+                if((Candidate->DataSize >= sizeof(Sample)) && FAT_Read(&Candidate->File, DataStart, &Sample, sizeof(Sample)) &&
+                   ((Sample.Encoding == MIXER_ENCODING_IMA_ADPCM) || (Sample.Encoding == MIXER_ENCODING_PCM16)))
+                {
+                    Candidate->Stream = true;
+                    Candidate->LoadedSize = 0U;
+                }
+
+                break;
+            }
+
+            case ASSET_FILE_TYPE_FONT:
+            {
+                AssetFile_FontTypeDef Header;
+
+                /* Only the bitmap stays on the drive, so it must come last, after the header and tables. */
+                if((Candidate->DataSize >= sizeof(Header)) && FAT_Read(&Candidate->File, DataStart, &Header, sizeof(Header)) &&
+                   (Header.BitmapOffset >= sizeof(Header)) && (Header.BitmapOffset <= Candidate->DataSize) &&
+                   (Header.BitmapSize == (Candidate->DataSize - Header.BitmapOffset)))
+                {
+                    Candidate->Stream = true;
+                    Candidate->LoadedSize = Header.BitmapOffset;
+                }
+
+                break;
+            }
+
+            case ASSET_FILE_TYPE_SPRITE:
+            {
+                AssetFile_SpriteTypeDef Header;
+
+                if((Candidate->DataSize >= ASSET_FILE_SPRITE_HEADER_SIZE) &&
+                   FAT_Read(&Candidate->File, DataStart, &Header, ASSET_FILE_SPRITE_HEADER_SIZE) &&
+                   (Header.PixelsOffset >= ASSET_FILE_SPRITE_HEADER_SIZE) && (Header.PixelsOffset <= Candidate->DataSize))
+                {
+                    Candidate->Stream = true;
+                    Candidate->LoadedSize = Header.PixelsOffset;
+                }
+
+                break;
+            }
+
+            default:
+                break;
         }
-
-        Candidate->Stream = true;
-        Candidate->LoadedSize = 0U;
-        Streams++;
-    }
-
-    for(uint32_t Index = 0U; (Index < AssetLibrary_CandidateCount) && (Fonts < FONT_STREAM_MAX_FONTS); Index++)
-    {
-        AssetLibrary_CandidateTypeDef *Candidate = &AssetLibrary_Candidates[Index];
-        AssetFile_FontTypeDef Header;
-
-        /* Only the bitmap stays on the drive, so it must come last, after the header and tables. */
-        if((Candidate->Type != ASSET_FILE_TYPE_FONT) || (Candidate->DataSize <= FONT_STREAM_THRESHOLD_BYTES) ||
-           (Candidate->DataSize < sizeof(Header)) ||
-           !FAT_Read(&Candidate->File, Candidate->Base + Candidate->DataOffset, &Header, sizeof(Header)) ||
-           (Header.BitmapOffset < sizeof(Header)) || (Header.BitmapOffset > Candidate->DataSize) ||
-           (Header.BitmapSize != (Candidate->DataSize - Header.BitmapOffset)))
-        {
-            continue;
-        }
-
-        Candidate->Stream = true;
-        Candidate->LoadedSize = Header.BitmapOffset;
-        Fonts++;
     }
 }
 
-/* Registers a streamed sample: its header is checked like one in memory, its blocks as it plays. */
+/* Registers a streamed sample: its header is checked like one in memory, its samples as it plays. */
 static bool AssetLibrary_LoadStream(const AssetLibrary_CandidateTypeDef *Candidate, AssetLibrary_LoadedTypeDef *Loaded)
 {
     ClipStream_SourceTypeDef Source;
@@ -533,7 +544,7 @@ static bool AssetLibrary_LoadStream(const AssetLibrary_CandidateTypeDef *Candida
 
     if(!FAT_Read(&Candidate->File, DataStart, &Sample, sizeof(Sample)) ||
        !AssetFile_CheckSampleHeader(Candidate->TypeVersion, &Sample, Candidate->DataSize) ||
-       (Sample.Encoding != MIXER_ENCODING_IMA_ADPCM))
+       ((Sample.Encoding != MIXER_ENCODING_IMA_ADPCM) && (Sample.Encoding != MIXER_ENCODING_PCM16)))
     {
         return false;
     }
@@ -544,7 +555,7 @@ static bool AssetLibrary_LoadStream(const AssetLibrary_CandidateTypeDef *Candida
     {
         .Samples = NULL,
         .SampleCount = Sample.SampleCount,
-        .Encoding = MIXER_ENCODING_IMA_ADPCM,
+        .Encoding = (uint16_t)Sample.Encoding,
         .SampleRate = (uint16_t)Sample.SampleRate
     };
 
@@ -555,14 +566,27 @@ static bool AssetLibrary_LoadStream(const AssetLibrary_CandidateTypeDef *Candida
     Source.FileCRC = Candidate->FileCRC;
     Source.SamplesStart = DataStart + Sample.SamplesOffset;
     Source.SampleCount = Sample.SampleCount;
+    Source.Encoding = (uint16_t)Sample.Encoding;
 
     return ClipStream_AddClip(&Loaded->Object.Sample, &Source);
 }
 
-/* Loads a streamed font's header and tables, and registers its bitmap with font_stream.h. */
+/* Where a streamed font's bitmap or sprite's frames are: Size bytes from Start in the candidate's file. */
+static void AssetLibrary_DrawSource(const AssetLibrary_CandidateTypeDef *Candidate, uint32_t Start, uint32_t Size, DrawStream_SourceTypeDef *Source)
+{
+    Source->Watched.File = Candidate->File;
+    Source->Watched.InAssetsFolder = Candidate->InAssetsFolder;
+    Source->Watched.Base = Candidate->Base;
+    Source->Watched.AssetSize = Candidate->Size;
+    Source->Watched.FileCRC = Candidate->FileCRC;
+    Source->Start = Start;
+    Source->Size = Size;
+}
+
+/* Loads a streamed font's header and tables, and registers its bitmap with draw_stream.h. */
 static bool AssetLibrary_LoadStreamedFont(const AssetLibrary_CandidateTypeDef *Candidate, AssetLibrary_LoadedTypeDef *Loaded)
 {
-    FontStream_SourceTypeDef Source;
+    DrawStream_SourceTypeDef Source;
     uint8_t *Data = (uint8_t *)Loaded->Data;
     const uint32_t DataStart = Candidate->Base + Candidate->DataOffset;
     AssetFile_FontTypeDef Header;
@@ -581,17 +605,38 @@ static bool AssetLibrary_LoadStreamedFont(const AssetLibrary_CandidateTypeDef *C
     }
 
     AssetLibrary_MakeObject(Loaded);
-    Loaded->Object.Font.bitmap = FontStream_NoBitmap();
+    Loaded->Object.Font.bitmap = DrawStream_NoData();
+    AssetLibrary_DrawSource(Candidate, DataStart + Header.BitmapOffset, Header.BitmapSize, &Source);
 
-    Source.Watched.File = Candidate->File;
-    Source.Watched.InAssetsFolder = Candidate->InAssetsFolder;
-    Source.Watched.Base = Candidate->Base;
-    Source.Watched.AssetSize = Candidate->Size;
-    Source.Watched.FileCRC = Candidate->FileCRC;
-    Source.BitmapStart = DataStart + Header.BitmapOffset;
-    Source.BitmapSize = Header.BitmapSize;
+    return DrawStream_AddFont(&Loaded->Object.Font, &Source);
+}
 
-    return FontStream_AddFont(&Loaded->Object.Font, &Source);
+/*
+ * Loads a streamed sprite's header and colour table, and registers its frames
+ * with draw_stream.h. Loaded->Size is the whole data's size, as
+ * AssetFile_ReadSpriteHeader() needs it; only the header and table are in
+ * memory.
+ */
+static bool AssetLibrary_LoadStreamedSprite(const AssetLibrary_CandidateTypeDef *Candidate, AssetLibrary_LoadedTypeDef *Loaded)
+{
+    DrawStream_SourceTypeDef Source;
+    uint8_t *Data = (uint8_t *)Loaded->Data;
+    const uint32_t DataStart = Candidate->Base + Candidate->DataOffset;
+    AssetFile_SpriteTypeDef Header;
+
+    /* Checks the header and table, and that the frames fill the rest of the data exactly. */
+    if(!FAT_Read(&Candidate->File, DataStart, Data, Candidate->LoadedSize) ||
+       !AssetFile_ReadSpriteHeader(Data, Candidate->DataSize, &Header) || (Header.PixelsOffset != Candidate->LoadedSize))
+    {
+        return false;
+    }
+
+    Loaded->Size = Candidate->DataSize;
+    AssetLibrary_MakeObject(Loaded);
+    Loaded->Object.Sprite.Pixels = DrawStream_NoData();
+    AssetLibrary_DrawSource(Candidate, DataStart + Header.PixelsOffset, Candidate->DataSize - Header.PixelsOffset, &Source);
+
+    return DrawStream_AddSprite(&Loaded->Object.Sprite, &Source);
 }
 
 /* Loads one checked candidate into asset memory at Used, as the next loaded asset. */
@@ -617,6 +662,13 @@ static bool AssetLibrary_LoadOne(const AssetLibrary_CandidateTypeDef *Candidate,
     if(Candidate->Stream && (Candidate->Type == ASSET_FILE_TYPE_FONT))
     {
         if(!AssetLibrary_LoadStreamedFont(Candidate, Loaded))
+        {
+            return false;
+        }
+    }
+    else if(Candidate->Stream && (Candidate->Type == ASSET_FILE_TYPE_SPRITE))
+    {
+        if(!AssetLibrary_LoadStreamedSprite(Candidate, Loaded))
         {
             return false;
         }
@@ -890,7 +942,7 @@ void AssetLibrary_MatchColours(const uint32_t *Palette, uint32_t Count)
 void AssetLibrary_Unload(void)
 {
     ClipStream_Reset();
-    FontStream_Reset();
+    DrawStream_Reset();
     AssetWatch_Reset();
     AssetLibrary_LoadedCount = 0U;
 }

@@ -76,11 +76,13 @@ static uint32_t RunsOf(const FAT_FileTypeDef *File)
 }
 
 /* Blobs */
-static Blob S24, S12, S8, T24, T24B, SHORT;
-static Want S24Once, S24Loop, S12Once, S12Loop, S8Once, S8Loop, T24Once, T24Loop, ShortOnce;
+static Blob S24, S12, S8, T24, T24B, SHORT, P24, P12, P8;
+static Want S24Once, S24Loop, S12Once, S12Loop, S8Once, S8Loop, T24Once, T24Loop, ShortOnce, P24Once, P24Loop, P12Once, P12Loop, P8Once, P8Loop;
 
 /* A drive with the test assets, loaded as a game that uses them. */
-static const char *Ids[] = { "test.stream.s24", "test.stream.s12", "test.stream.s8", "test.stream.t24", "test.stream.short" };
+static const char *Ids[] = { "test.stream.s24", "test.stream.s12", "test.stream.s8", "test.stream.t24", "test.stream.short",
+                             "test.stream.p24", "test.stream.p12", "test.stream.p8" };
+#define ID_COUNT (sizeof(Ids) / sizeof(Ids[0]))
 static void Fresh(bool Fragment)
 {
     FAT_DirectoryTypeDef d;
@@ -100,16 +102,19 @@ static void Fresh(bool Fragment)
     Put(&d, "S8.DSA", S8);
     Put(&d, "SHORT.DSA", SHORT);
     Put(&d, "S24.DSA", S24);
+    Put(&d, "P24.DSA", P24);
+    Put(&d, "P12.DSA", P12);
+    Put(&d, "P8.DSA", P8);
 }
 static bool LoadGame(void)
 {
-    GameFile_DependencyTypeDef Deps[5]; AssetLibrary_ProblemTypeDef P;
+    GameFile_DependencyTypeDef Deps[ID_COUNT]; AssetLibrary_ProblemTypeDef P;
     memset(Deps, 0, sizeof(Deps));
-    for(int i = 0; i < 5; i++) { strcpy(Deps[i].Identifier, Ids[i]); Deps[i].Type = ASSET_FILE_TYPE_SAMPLE; Deps[i].MinimumVersion.Major = 1; strcpy(Deps[i].Name, "x"); }
+    for(uint32_t i = 0; i < ID_COUNT; i++) { strcpy(Deps[i].Identifier, Ids[i]); Deps[i].Type = ASSET_FILE_TYPE_SAMPLE; Deps[i].MinimumVersion.Major = 1; strcpy(Deps[i].Name, "x"); }
     CHECK(FAT_Mount());
     AssetLibrary_Scan();
-    if(!AssetLibrary_Check(Deps, 5, NULL, &P)) { printf("  check failed: %d\n", P.Result); return false; }
-    if(!AssetLibrary_Load(Deps, 5, NULL, &P)) { printf("  load failed: %d\n", P.Result); return false; }
+    if(!AssetLibrary_Check(Deps, ID_COUNT, NULL, &P)) { printf("  check failed: %d\n", P.Result); return false; }
+    if(!AssetLibrary_Load(Deps, ID_COUNT, NULL, &P)) { printf("  load failed: %d\n", P.Result); return false; }
     return true;
 }
 
@@ -161,9 +166,10 @@ static void TestWhichStream(void)
     CHECK(Get("test.stream.s12")->Samples == NULL);
     CHECK(Get("test.stream.s8")->Samples == NULL);
     CHECK(Get("test.stream.t24")->Samples == NULL);
-    CHECK(Get("test.stream.short")->Samples != NULL);   /* 10 KB of ADPCM: loaded */
-    CHECK(ClipStream_ClipCount == 4);
-    printf("  asset memory for the game: %u B (only SHORT)\n", AssetLibrary_GetMemorySize());
+    CHECK(Get("test.stream.short")->Samples == NULL);   /* Every sample streams, short ones too */
+    CHECK(Get("test.stream.p24")->Samples == NULL && Get("test.stream.p24")->Encoding == MIXER_ENCODING_PCM16);
+    CHECK(ClipStream_ClipCount == ID_COUNT);
+    printf("  every sample streams: %u clips\n", ClipStream_ClipCount);
 }
 
 static void PlayWhole(const char *Id, const Want *W, bool Loop, uint32_t PerFrame, uint32_t *Longest, uint32_t *Bad)
@@ -184,14 +190,15 @@ static void TestRates(void)
 {
     struct { const char *Id; Want *Once, *Loop; } C[] = {
         { "test.stream.s24", &S24Once, &S24Loop }, { "test.stream.s12", &S12Once, &S12Loop },
-        { "test.stream.s8", &S8Once, &S8Loop }, { "test.stream.t24", &T24Once, &T24Loop } };
-    printf("every rate, once and looped, 60 frames a second, plain and fragmented files\n");
+        { "test.stream.s8", &S8Once, &S8Loop }, { "test.stream.t24", &T24Once, &T24Loop },
+        { "test.stream.p24", &P24Once, &P24Loop }, { "test.stream.p12", &P12Once, &P12Loop }, { "test.stream.p8", &P8Once, &P8Loop } };
+    printf("every rate and encoding, once and looped, 60 frames a second, plain and fragmented files\n");
     for(int Frag = 0; Frag < 2; Frag++)
     {
         Fresh(Frag); CHECK(LoadGame());
         if(Frag) { FAT_FileTypeDef f; uint32_t e; CHECK(FindIn("T24.DSA", &f, &e)); printf("  fragmented: T24 in %u runs (more than %u: any data write checks it)\n", RunsOf(&f), ASSET_WATCH_MAX_RUNS);
                    CHECK(FindIn("S12.DSA", &f, &e)); printf("  fragmented: S12 in %u runs\n", RunsOf(&f)); }
-        for(int c = 0; c < 4; c++)
+        for(int c = 0; c < 7; c++)
             for(int Loop = 0; Loop < 2; Loop++)
             {
                 uint32_t Longest, Bad;
@@ -208,8 +215,9 @@ static void TestSlowFrames(void)
     printf("slowest frames without a gap (four streams playing)\n");
     Fresh(false); CHECK(LoadGame());
     struct { const char *Id; Want *W; uint32_t Rate; } C[] = {
-        { "test.stream.s24", &S24Loop, 24000 }, { "test.stream.s12", &S12Loop, 12000 }, { "test.stream.s8", &S8Loop, 8000 } };
-    for(int c = 0; c < 3; c++)
+        { "test.stream.s24", &S24Loop, 24000 }, { "test.stream.s12", &S12Loop, 12000 }, { "test.stream.s8", &S8Loop, 8000 },
+        { "test.stream.p24", &P24Loop, 24000 }, { "test.stream.p12", &P12Loop, 12000 }, { "test.stream.p8", &P8Loop, 8000 } };
+    for(int c = 0; c < 6; c++)
     {
         uint32_t Best = 0;
         for(uint32_t PerFrame = 400; PerFrame <= 24000; PerFrame += 100)
@@ -228,7 +236,7 @@ static void TestSlowFrames(void)
             if(r.Gaps) break;
             Best = PerFrame;
         }
-        printf("  %5u Hz: services up to %u samples apart (%.0f ms, %.1f frames a second)\n", C[c].Rate, Best, Best / 24.0, 24000.0 / Best);
+        printf("  %s %5u Hz: services up to %u samples apart (%.0f ms, %.1f frames a second)\n", c < 3 ? "ADPCM" : "PCM16", C[c].Rate, Best, Best / 24.0, 24000.0 / Best);
     }
 }
 
@@ -374,12 +382,13 @@ static void TestRestart(void)
     CHECK(Restarted == 50);
     int Same = 0;
     for(int c = 0; c < (int)MIXER_APPLICATION_CHANNEL_COUNT; c++) Same += Mixer_PlaySound((Mixer_ChannelTypeDef)c, Get(Four[c % 4]), true);
-    printf("  with %d busy, all restarted in one frame: %d accepted (2 expected)\n", Busy, Same);
-    CHECK(Same == 2);
+    printf("  with %d busy, all restarted in one frame: %d accepted (%d expected)\n", Busy, Same, Busy);
+    CHECK(Same == Busy);
     Frame(400, true);
     Same = 0;
     for(int c = 2; c < (int)MIXER_APPLICATION_CHANNEL_COUNT; c++) Same += Mixer_PlaySound((Mixer_ChannelTypeDef)c, Get(Four[c % 4]), true);
-    printf("  the rest in the next frame: %d of 4 accepted\n", Same);
+    printf("  the rest again in the next frame: %d of 4 accepted\n", Same);
+    CHECK(Same == 4);
     Mixer_StopApplicationChannels(); Frame(512, true); Frame(512, true);
     /* Ten thousand random plays, stops and frames: nothing leaks. */
     srand(7); int Accepted = 0;
@@ -470,6 +479,9 @@ static void TestCost(void)
 int main(void)
 {
     S24 = Load("S24.DSA"); S12 = Load("S12.DSA"); S8 = Load("S8.DSA"); T24 = Load("T24.DSA"); T24B = Load("T24B.DSA"); SHORT = Load("SHORT.DSA");
+    P24 = Load("P24.DSA"); P12 = Load("P12.DSA"); P8 = Load("P8.DSA");
+    P24Once = LoadWant("P24.ONCE"); P24Loop = LoadWant("P24.LOOP"); P12Once = LoadWant("P12.ONCE"); P12Loop = LoadWant("P12.LOOP");
+    P8Once = LoadWant("P8.ONCE"); P8Loop = LoadWant("P8.LOOP");
     S24Once = LoadWant("S24.ONCE"); S24Loop = LoadWant("S24.LOOP"); S12Once = LoadWant("S12.ONCE"); S12Loop = LoadWant("S12.LOOP");
     S8Once = LoadWant("S8.ONCE"); S8Loop = LoadWant("S8.LOOP"); T24Once = LoadWant("T24.ONCE"); T24Loop = LoadWant("T24.LOOP"); ShortOnce = LoadWant("SHORT.ONCE");
     TestWhichStream();

@@ -23,9 +23,9 @@ put("BIG2", make_font(1, range(32, 127), ascii_sizes, 120, 160, bits_seed=99), "
 huge = make_font(2, [0x41, 0x42, 0x43, 0x263A, 0x1F600], [(255, 255), (200, 180), (10, 10), (255, 255), (0, 0)], 200, 255)
 put("HUGE", huge, "test.font.huge")               # The largest glyph twice, sparse codepoints
 put("MANY", make_font(3, range(0x100, 0x100 + 300), [(16, 30)] * 300, 26, 34), "test.font.many")   # More glyphs than the cache has records
-put("SMALL", make_font(4, range(32, 127), [(8, 12)] * 95, 11, 14), "test.font.small")
+put("SMALL", make_font(4, range(32, 127), [(8, 12)] * 95, 11, 14), "test.font.small")   # Small: streams too
 notlast = bitmap_first(make_font(5, [32] + list(range(48, 58)) + list(range(65, 91)), [(60, 80)] * 37, 80, 90))
-assert len(notlast) > ds.FONT_STREAM_THRESHOLD_BYTES
+assert not ds.font_streams_from_drive({"type": ds.TYPE_FONT, "data": notlast})
 put("NOTLAST", notlast, "test.font.notlast")
 
 samples = [int(4000 + 1800 * math.sin(i * 0.0021) + 900 * math.sin(i * 0.031)) for i in range(240000)]
@@ -38,6 +38,6 @@ open("fix/SOUND.ONCE", "wb").write(struct.pack(f"<{len(once)}i", *once))
 # The game: in this order.
 order = ["BIG", "HUGE", "MANY", "SMALL", "NOTLAST", "SOUND"]
 need, streamed = ds.asset_memory([files[n][1] for n in order])
-assert streamed == 4, streamed
+assert streamed == 5, streamed
 open("fix/MEMORY", "w").write(f"{need}\n")
 print("game needs", need, "bytes of asset memory,", streamed, "streamed")

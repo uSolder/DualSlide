@@ -13,13 +13,16 @@ bg = ((np.arange(W)[None, :] * 3 + np.arange(H)[:, None] * 5) & 255).astype(np.u
 p = subprocess.Popen([sys.argv[3] if len(sys.argv) > 3 else "./test_sprite.exe"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 bad = 0
 full_cases = [0]
+big = 0
 for case in range(N):
     w = rng.choice([1, 2, 3, 5, 7, 8, 13, 16, 31, 64, 127, 128]); h = rng.choice([1, 2, 3, 9, 16, 33, 128])
     bits = rng.choice([2, 4, 5]); slots = 1 << bits
-    nf = rng.randint(1, max(1, min(4, d.SPRITE_MAX_PIXEL_BYTES // (h * d.sprite_row_bytes(w, bits)))))
-    while h * d.sprite_row_bytes(w, bits) * nf > d.SPRITE_MAX_PIXEL_BYTES: nf -= 1
+    # Up to 64 frames, within asset memory (the only size limit), so some cases are far past the old 20,480 bytes.
+    most = max(1, min(64, d.ASSET_MEMORY_BYTES // (h * d.sprite_row_bytes(w, bits))))
+    nf = rng.randint(1, min(4, most)) if rng.random() < 0.8 else rng.randint(1, most)
     trans = rng.choice([None, rng.randrange(slots)])
     table = [rng.randrange(256) for _ in range(slots)]
+    big += h * d.sprite_row_bytes(w, bits) * nf > 20480
     frames = [[rng.randrange(slots) for _ in range(w * h)] for _ in range(nf)]
     data = d.build_sprite(w, h, frames, table, transparent=trans, bits=bits)
     spr = d.read_sprite(data)
@@ -69,5 +72,5 @@ for case in range(N):
             ys, xs = np.nonzero(got != exp)
             print("MISMATCH", case, dict(w=w, h=h, bits=bits, scale=scale, flip=flip, x=x, y=y, clip=(use_clip, cx, cy, cw, ch)), len(ys), "pixels, first", ys[0], xs[0])
 p.stdin.close(); p.wait()
-print(f"{N} cases ({full_cases[0]} drawn whole by dsformat), {bad} mismatches")
+print(f"{N} cases ({full_cases[0]} drawn whole by dsformat, {big} over 20,480 bytes of pixels), {bad} mismatches")
 sys.exit(bad != 0)

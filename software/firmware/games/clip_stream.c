@@ -1,12 +1,12 @@
 /**
  * @file clip_stream.c
- * @brief Long recorded sounds played straight from the drive (clip_stream.h).
+ * @brief Recorded sounds played straight from the drive (clip_stream.h).
  *
  * Each stream's ring is shared by the main loop, which fills it, and the
  * audio context, which plays it, as a single-producer, single-consumer queue
- * of whole ADPCM blocks. Blocks are numbered from 0 and keep counting through
- * every loop of the sound, so block N is file block N % BlockCount and sits in
- * ring slot N % CLIP_STREAM_RING_BLOCKS. Written (main loop) counts the blocks
+ * of whole blocks. Blocks are numbered from 0 and keep counting through every
+ * loop of the sound, so block N is file block N % BlockCount and sits in ring
+ * slot N % RingBlocks. Written (main loop) counts the blocks
  * filled; Released (audio context) counts those played. The main loop only
  * fills slots of released blocks, and the audio context only reads blocks
  * below Written.
@@ -41,15 +41,18 @@ typedef struct
 {
     const Mixer_SoundTypeDef *Sound;
     ClipStream_SourceTypeDef Source;
-    uint32_t DataBytes;                     /* ADPCM bytes */
+    uint32_t DataBytes;                     /* Bytes of samples or ADPCM blocks */
     uint32_t BlockCount;
+    uint32_t BlockBytes;                    /* Bytes of a whole block */
     AssetWatch_HandleTypeDef Watch;         /* Its file, as asset_watch.h watches it */
 } ClipStream_ClipTypeDef;
 
 struct ClipStream_Stream
 {
-    uint8_t Ring[CLIP_STREAM_RING_BLOCKS][ADPCM_BLOCK_SIZE] __attribute__((aligned(4)));
+    uint8_t Ring[CLIP_STREAM_RING_BYTES] __attribute__((aligned(4)));
     ClipStream_ClipTypeDef *Clip;
+    uint32_t BlockBytes;                    /* Set before the stream reaches the audio context */
+    uint32_t RingBlocks;
     FAT_CursorTypeDef Cursor;
     uint32_t NextBlock;                     /* File block to read next */
     uint32_t Written;                       /* Main loop: blocks filled */
@@ -109,15 +112,16 @@ static void ClipStream_Fill(ClipStream_StreamTypeDef *Stream)
         return;
     }
 
-    while((Stream->Written - __atomic_load_n(&Stream->Released, __ATOMIC_ACQUIRE)) < CLIP_STREAM_RING_BLOCKS)
+    while((Stream->Written - __atomic_load_n(&Stream->Released, __ATOMIC_ACQUIRE)) < Stream->RingBlocks)
     {
-        uint8_t *Slot = Stream->Ring[Stream->Written % CLIP_STREAM_RING_BLOCKS];
-        const uint32_t Offset = Stream->NextBlock * ADPCM_BLOCK_SIZE;
+        uint8_t *Slot = &Stream->Ring[(Stream->Written % Stream->RingBlocks) * Stream->BlockBytes];
+        const uint32_t Offset = Stream->NextBlock * Clip->BlockBytes;
         const uint32_t Remaining = Clip->DataBytes - Offset;
-        const uint32_t Bytes = (Remaining < ADPCM_BLOCK_SIZE) ? Remaining : ADPCM_BLOCK_SIZE;
+        const uint32_t Bytes = (Remaining < Clip->BlockBytes) ? Remaining : Clip->BlockBytes;
+        const bool Adpcm = Clip->Source.Encoding == MIXER_ENCODING_IMA_ADPCM;
 
         if(!FAT_ReadWithCursor(&Clip->Source.File, &Stream->Cursor, Clip->Source.SamplesStart + Offset, Slot, Bytes) ||
-           (Slot[2] > ADPCM_MAX_STEP_INDEX) || (Slot[3] != 0U))
+           (Adpcm && ((Slot[2] > ADPCM_MAX_STEP_INDEX) || (Slot[3] != 0U))))
         {
             ClipStream_MarkBad(Clip);
             return;
@@ -174,7 +178,16 @@ bool ClipStream_AddClip(const Mixer_SoundTypeDef *Sound, const ClipStream_Source
     ClipStream_ClipTypeDef *Clip;
     AssetWatch_SourceTypeDef Watched;
     FAT_CursorTypeDef Cursor;
-    const uint32_t DataBytes = ADPCM_GetSize(Source->SampleCount);
+    const bool Adpcm = (Source != NULL) && (Source->Encoding == MIXER_ENCODING_IMA_ADPCM);
+    uint32_t DataBytes;
+
+    if((Source == NULL) || ((Source->Encoding != MIXER_ENCODING_IMA_ADPCM) && (Source->Encoding != MIXER_ENCODING_PCM16)) ||
+       (Source->SampleCount > (UINT32_MAX / 2U)))
+    {
+        return false;
+    }
+
+    DataBytes = Adpcm ? ADPCM_GetSize(Source->SampleCount) : (Source->SampleCount * 2U);
 
     if((Sound == NULL) || (Sound->Samples != NULL) || (ClipStream_ClipCount >= CLIP_STREAM_MAX_CLIPS) || (DataBytes == 0U) ||
        (Source->SamplesStart < Source->Base) || (Source->Base > Source->File.Size) || (Source->AssetSize > (Source->File.Size - Source->Base)) ||
@@ -188,12 +201,13 @@ bool ClipStream_AddClip(const Mixer_SoundTypeDef *Sound, const ClipStream_Source
     Clip->Sound = Sound;
     Clip->Source = *Source;
     Clip->DataBytes = DataBytes;
-    Clip->BlockCount = (Source->SampleCount + ADPCM_BLOCK_SAMPLES - 1U) / ADPCM_BLOCK_SAMPLES;
+    Clip->BlockCount = (Source->SampleCount + ClipStream_BlockSamples(Source->Encoding) - 1U) / ClipStream_BlockSamples(Source->Encoding);
+    Clip->BlockBytes = ClipStream_BlockBytes(Source->Encoding);
 
-    /* Every block header, as ADPCM_Check() would in memory. */
+    /* Every ADPCM block header, as ADPCM_Check() would in memory. */
     memset(&Cursor, 0, sizeof(Cursor));
 
-    for(uint32_t Block = 0U; Block < Clip->BlockCount; Block++)
+    for(uint32_t Block = 0U; Adpcm && (Block < Clip->BlockCount); Block++)
     {
         uint8_t Header[ADPCM_BLOCK_HEADER_SIZE];
 
@@ -271,6 +285,8 @@ ClipStream_StreamTypeDef *ClipStream_Start(const Mixer_SoundTypeDef *Sound, bool
 
         memset(&Stream->Cursor, 0, sizeof(Stream->Cursor));
         Stream->Clip = Clip;
+        Stream->BlockBytes = Clip->BlockBytes;
+        Stream->RingBlocks = CLIP_STREAM_RING_BYTES / Clip->BlockBytes;
         Stream->NextBlock = 0U;
         Stream->Loop = Loop;
         Stream->Ended = false;
@@ -318,12 +334,12 @@ const uint8_t *ClipStream_GetBlock(ClipStream_StreamTypeDef *Stream, uint32_t Bl
 {
     const uint32_t Written = __atomic_load_n(&Stream->Written, __ATOMIC_ACQUIRE);
 
-    if((Block >= Written) || ((Written - Block) > CLIP_STREAM_RING_BLOCKS))
+    if((Block >= Written) || ((Written - Block) > Stream->RingBlocks))
     {
         return NULL;
     }
 
-    return Stream->Ring[Block % CLIP_STREAM_RING_BLOCKS];
+    return &Stream->Ring[(Block % Stream->RingBlocks) * Stream->BlockBytes];
 }
 
 void ClipStream_Release(ClipStream_StreamTypeDef *Stream, uint32_t Block)

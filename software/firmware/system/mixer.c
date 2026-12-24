@@ -90,7 +90,8 @@ typedef struct
     ADPCM_StateTypeDef Decoder;             /* MIXER_ENCODING_IMA_ADPCM only */
     ClipStream_StreamTypeDef *Stream;       /* A streamed sample: its blocks come from here */
     uint32_t Pass;                          /* Streams: times round the loop, which numbers the blocks */
-    uint32_t BlockCount;                    /* Streams: ADPCM blocks in the sample */
+    uint32_t BlockCount;                    /* Streams: blocks in the sample */
+    uint32_t BlockSamples;                  /* Streams: samples in a block (ClipStream_BlockSamples()) */
     bool Primed;                            /* Below 24000 Hz: Current and Next are read */
     bool Holding;                           /* Below 24000 Hz: waiting for a stream to read the next block */
     bool Loop;
@@ -171,7 +172,7 @@ static void Mixer_StopChannel(Mixer_ChannelStateTypeDef *State)
 /* A stream's block holding sample Position of pass Pass, or NULL until the stream has read it. */
 static const uint8_t *Mixer_StreamBlock(const Mixer_ChannelStateTypeDef *State, uint32_t Pass, uint32_t Position)
 {
-    return ClipStream_GetBlock(State->Stream, (Pass * State->BlockCount) + (Position / ADPCM_BLOCK_SAMPLES));
+    return ClipStream_GetBlock(State->Stream, (Pass * State->BlockCount) + (Position / State->BlockSamples));
 }
 
 /*
@@ -190,7 +191,15 @@ static bool Mixer_ReadClip(Mixer_ChannelStateTypeDef *State, uint32_t Pass, uint
             return false;
         }
 
-        *Sample = (int32_t)ADPCM_GetSample(Block, Position % ADPCM_BLOCK_SAMPLES, &State->Decoder);
+        if(State->Sound.Encoding == MIXER_ENCODING_IMA_ADPCM)
+        {
+            *Sample = (int32_t)ADPCM_GetSample(Block, Position % ADPCM_BLOCK_SAMPLES, &State->Decoder);
+        }
+        else
+        {
+            *Sample = (int32_t)((const Audio_SampleTypeDef *)(const void *)Block)[Position % CLIP_STREAM_PCM_BLOCK_SAMPLES];
+        }
+
         return true;
     }
 
@@ -264,7 +273,8 @@ static void Mixer_StartClip(Mixer_ChannelStateTypeDef *State)
     State->Position = 0U;
     State->Phase = 0U;
     State->Pass = 0U;
-    State->BlockCount = (State->Sound.SampleCount + ADPCM_BLOCK_SAMPLES - 1U) / ADPCM_BLOCK_SAMPLES;
+    State->BlockSamples = ClipStream_BlockSamples(State->Sound.Encoding);
+    State->BlockCount = (State->Sound.SampleCount + State->BlockSamples - 1U) / State->BlockSamples;
     State->Primed = false;
     State->Holding = false;
 
@@ -281,7 +291,7 @@ static void Mixer_ReleaseBlocks(Mixer_ChannelStateTypeDef *State)
     {
         const uint32_t Position = (State->Position < State->Sound.SampleCount) ? State->Position : (State->Sound.SampleCount - 1U);
 
-        ClipStream_Release(State->Stream, (State->Pass * State->BlockCount) + (Position / ADPCM_BLOCK_SAMPLES));
+        ClipStream_Release(State->Stream, (State->Pass * State->BlockCount) + (Position / State->BlockSamples));
     }
 }
 

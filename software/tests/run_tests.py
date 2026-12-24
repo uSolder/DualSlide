@@ -23,7 +23,7 @@ def fw(*names):
 
 COMMON = [os.path.join(HERE, "common", "ramdisk.c")]
 FAT = fw("games/fat_reader.c", "games/fat_format.c")
-ASSETS = fw("games/asset_file.c", "games/asset_library.c", "games/asset_watch.c", "games/clip_stream.c", "games/font_stream.c", "games/game_file.c",
+ASSETS = fw("games/asset_file.c", "games/asset_library.c", "games/asset_watch.c", "games/clip_stream.c", "games/draw_stream.c", "games/game_file.c",
             "system/adpcm.c", "system/mixer.c", "system/render.c")
 
 def folder(name):
@@ -110,7 +110,16 @@ def fontstream():
     if not run(python(os.path.join(HERE, "fontstream", "gen.py"), SOFTWARE), where):
         return False
     exe = cc(where, "test_fontstream", [os.path.join(HERE, "fontstream", "test_fontstream.c"), os.path.join(HERE, "stream", "memory.c")]
-             + COMMON + FAT + [s for s in ASSETS if not s.endswith("font_stream.c")])
+             + COMMON + FAT + [s for s in ASSETS if not s.endswith("draw_stream.c")])
+    return run([exe], where)
+
+def spritestream():
+    where = folder("spritestream")
+    os.makedirs(os.path.join(where, "fix"), exist_ok=True)
+    if not run(python(os.path.join(HERE, "spritestream", "gen.py"), SOFTWARE), where):
+        return False
+    exe = cc(where, "test_spritestream", [os.path.join(HERE, "spritestream", "test_spritestream.c"), os.path.join(HERE, "stream", "memory.c")]
+             + COMMON + FAT + [s for s in ASSETS if not s.endswith("draw_stream.c")])
     return run([exe], where)
 
 def disk():
@@ -118,7 +127,7 @@ def disk():
     exe = cc(where, "test_disk", [os.path.join(HERE, "disk", "test_disk.c"), os.path.join(F, "games", "disk.c")], f"-I{os.path.join(F, 'update')}")
     return run([exe], where)
 
-SUITES = {"fat": fat, "disk": disk, "bundle": bundle, "mixer": mixer, "assets": assets, "sprite": sprite, "stream": stream, "fontstream": fontstream}
+SUITES = {"fat": fat, "disk": disk, "bundle": bundle, "mixer": mixer, "assets": assets, "sprite": sprite, "stream": stream, "fontstream": fontstream, "spritestream": spritestream}
 
 def main():
     names = sys.argv[1:] or list(SUITES)

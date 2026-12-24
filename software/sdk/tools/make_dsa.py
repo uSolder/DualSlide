@@ -372,8 +372,6 @@ def build_sprite(args):
         fail(f"a sprite has at most {ds.SPRITE_MAX_FRAMES} frames, not {len(frames)}")
     bits = ds.sprite_bits(len(table))
     size = len(frames) * height * ds.sprite_row_bytes(width, bits)
-    if size > ds.SPRITE_MAX_PIXEL_BYTES:
-        fail(f"the frames take {size} bytes; a sprite holds at most {ds.SPRITE_MAX_PIXEL_BYTES}")
 
     data = ds.build_sprite(width, height, frames, table,
                            ds.SPRITE_STANDARD_COLOURS if standard else ds.SPRITE_GAME_PALETTE,
@@ -410,11 +408,12 @@ def build_asset_file(args, asset_type, data):
 
     print(f"{args.out}: {args.name} {args.version}, {args.command}, {len(data)} bytes of data")
     if ds.streams_from_drive(asset):
-        print(f"  over {ds.STREAM_THRESHOLD_BYTES} bytes of ADPCM: it plays from the drive and needs no asset memory "
-              f"(one of a game's {ds.MAX_STREAMED_SAMPLES} long samples)")
-    if ds.font_streams_from_drive(asset):
-        print(f"  over {ds.FONT_STREAM_THRESHOLD_BYTES} bytes: it is drawn from the drive and needs only "
-              f"{ds.streamed_font_size(asset)} bytes of asset memory for its tables (one of a game's {ds.MAX_STREAMED_FONTS} large fonts)")
+        print("  it plays from the drive and needs no asset memory")
+    elif ds.font_streams_from_drive(asset) or ds.sprite_streams_from_drive(asset):
+        print(f"  it is drawn from the drive and needs only {ds.memory_cost(asset)} bytes of asset memory for its "
+              f"{'tables' if asset['type'] == ds.TYPE_FONT else 'header and colours'}")
+    else:
+        print(f"  it is loaded whole: {ds.memory_cost(asset)} bytes of asset memory")
 
 
 def main():

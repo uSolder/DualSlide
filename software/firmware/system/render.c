@@ -480,6 +480,14 @@ bool Render_DrawPolygon(Render_TargetTypeDef *Target, const Render_PointTypeDef 
 /* Every Scale fits: Width x Scale is at most 65,535 x 255, well inside int32_t. */
 _Static_assert(RENDER_SPRITE_MAX_SCALE == UINT8_MAX, "Scale is a uint8_t: every value up to 255 is drawn");
 
+/* Where sprite frames come from (render_glyphs.h); NULL for Pixels. */
+static Render_FrameSourceTypeDef Render_FrameSource;
+
+void Render_SetFrameSource(Render_FrameSourceTypeDef Source)
+{
+    Render_FrameSource = Source;
+}
+
 /* Plain byte loops: a memset() call per run would cost more than the run. */
 __attribute__((optimize("no-tree-loop-distribute-patterns")))
 void Render_DrawSprite(Render_TargetTypeDef *Target, const Render_SpriteTypeDef *Sprite, uint16_t Frame, int16_t X, int16_t Y, uint8_t Scale, uint8_t Flip)
@@ -488,6 +496,7 @@ void Render_DrawSprite(Render_TargetTypeDef *Target, const Render_SpriteTypeDef 
     int32_t Top;
     int32_t Right;
     int32_t Bottom;
+    const uint8_t *FramePixels;
 
     if(!Render_IsTargetValid(Target) || (Sprite == NULL) || (Sprite->Pixels == NULL) || (Frame >= Sprite->FrameCount) ||
        (Scale == 0U) || ((Sprite->BitsPerPixel != 2U) && (Sprite->BitsPerPixel != 4U) && (Sprite->BitsPerPixel != 5U)) ||
@@ -510,12 +519,20 @@ void Render_DrawSprite(Render_TargetTypeDef *Target, const Render_SpriteTypeDef 
         return;
     }
 
+    /* Only now, so a sprite off the screen is never read from the drive (render_glyphs.h). */
+    FramePixels = (Render_FrameSource != NULL) ? Render_FrameSource(Sprite, Frame) :
+                  &Sprite->Pixels[(uint32_t)Frame * Sprite->Height * Sprite->RowBytes];
+
+    if(FramePixels == NULL)
+    {
+        return;
+    }
+
     {
         const uint32_t Bits = Sprite->BitsPerPixel;
         const uint32_t Mask = (1U << Bits) - 1U;
         const uint32_t Transparent = Sprite->TransparentSlot;
         const int32_t Stride = (int32_t)Target->StridePixels;
-        const uint8_t *FramePixels = &Sprite->Pixels[(uint32_t)Frame * Sprite->Height * Sprite->RowBytes];
         const int32_t FirstRow = (Top - (int32_t)Y) / (int32_t)Scale;
         const int32_t FirstRun = (int32_t)Scale - ((Top - (int32_t)Y) % (int32_t)Scale);
         const int32_t RowStep = ((Flip & RENDER_FLIP_VERTICAL) != 0U) ? -(int32_t)Sprite->RowBytes : (int32_t)Sprite->RowBytes;

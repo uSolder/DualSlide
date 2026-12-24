@@ -19,7 +19,7 @@ int main(int argc, char **argv)
 {
     Render_TargetTypeDef Target = { Pixels, H, W, H };
     static uint8_t Image[W * H];
-    static uint8_t Data[70000];
+    static uint8_t Data[131072];
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
 

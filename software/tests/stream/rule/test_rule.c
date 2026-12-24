@@ -1,5 +1,5 @@
 /* The firmware's asset memory need (reported when it refuses a game as too large) against dsformat.asset_memory().
- * argv: NEED, then S:NAME:IDENT:KIND (S sample, F font) for each shared asset in DEPS order and P:NAME for each private one. */
+ * argv: NEED, then S:NAME:IDENT:KIND (S sample, F font, I sprite, D data) for each shared asset in DEPS order and P:NAME for each private one. */
 #include "asset_library.h"
 #include "fat_format.h"
 #include "ramdisk.h"
@@ -17,7 +17,7 @@ int main(int argc, char **argv)
 {
     uint32_t Want = (uint32_t)atoi(argv[1]);
     FAT_DirectoryTypeDef d; char s[11];
-    static uint8_t Buf[40000], Chunk[600000];
+    static uint8_t Buf[200000], Chunk[600000];
     GameFile_DependencyTypeDef Deps[16]; uint32_t n = 0;
     GameFile_FileEntryTypeDef Entries[64]; uint32_t p = 0;
     char Names[64][16];
@@ -33,7 +33,7 @@ int main(int argc, char **argv)
             Size = ReadFix(Name, Buf, sizeof(Buf));
             memset(s, ' ', 11); memcpy(s, Name, strlen(Name)); memcpy(s + 8, "DSA", 3);
             if(!FAT_CreateFileFrom(&d, s, 0x20, Size, Source, Buf, &File, NULL)) return 2;
-            strcpy(Deps[n].Identifier, Id); Deps[n].Type = (Kind == 'F') ? ASSET_FILE_TYPE_FONT : ASSET_FILE_TYPE_SAMPLE; Deps[n].MinimumVersion.Major = 1; strcpy(Deps[n].Name, "x"); n++;
+            strcpy(Deps[n].Identifier, Id); Deps[n].Type = (Kind == 'F') ? ASSET_FILE_TYPE_FONT : (Kind == 'I') ? ASSET_FILE_TYPE_SPRITE : (Kind == 'D') ? ASSET_FILE_TYPE_DATA : ASSET_FILE_TYPE_SAMPLE; Deps[n].MinimumVersion.Major = 1; strcpy(Deps[n].Name, "x"); n++;
         }
         else strcpy(Names[p++], argv[i] + 2);
     }
@@ -57,6 +57,12 @@ int main(int argc, char **argv)
     AssetLibrary_Scan();
     AssetLibrary_ProblemTypeDef P;
     bool Ok = AssetLibrary_Check(Deps, n, p ? &Private : NULL, &P);
+    /* Asset memory is ASSET_MEMORY bytes here: anything that needs more is refused with what it needs. */
+    if(Want <= ASSET_MEMORY)
+    {
+        printf("firmware %s, dsformat %u B", Ok ? "fits it" : "refuses it", Want);
+        return !Ok;
+    }
     printf("firmware needs %u B, dsformat %u B%s", Ok ? 0 : P.MemoryNeeded, Want, Ok ? " -- unexpectedly fits" : "");
     if(!Ok && P.Result != ASSET_LIBRARY_TOO_LARGE) printf(" -- refused for another reason (%d)", P.Result);
     return Ok || P.Result != ASSET_LIBRARY_TOO_LARGE || P.MemoryNeeded != Want;

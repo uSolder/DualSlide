@@ -94,7 +94,7 @@ typedef uint8_t Mixer_ChannelTypeDef;
  */
 typedef struct
 {
-    const Audio_SampleTypeDef *Samples;     /* NULL for a long sample that plays from the drive (Assets_GetSample) */
+    const Audio_SampleTypeDef *Samples;     /* NULL for every sample asset (Assets_GetSample): it plays from the drive */
     uint32_t SampleCount;                   /* Recorded samples, not the mixer's */
     uint16_t Encoding;                      /* MIXER_ENCODING_* */
     uint16_t SampleRate;                    /* MIXER_CLIP_RATE_*_HZ, or 0 for MIXER_SAMPLE_RATE_HZ */
@@ -156,10 +156,10 @@ void Mixer_Init(void);
  * @param Sound   Clip to play. The structure itself is copied.
  * @param Loop    true to repeat the clip until stopped; false to play it once.
  *
- * A long sample from Assets_GetSample() (Samples NULL) plays from the drive,
- * taking one of 8 streams (clip_stream.h). The stream it replaces is
- * free again after the next audio buffer, so with every channel playing one,
- * at most two can be started in the same frame.
+ * A sample from Assets_GetSample() (Samples NULL) plays from the drive,
+ * taking one of 12 streams (clip_stream.h). The stream it replaces is
+ * free again after the next audio buffer; there are enough for every channel
+ * to start a new one in the same frame.
  *
  * @return true if the request was queued; false when it was refused, also when
  *         a streamed sample's file has changed or no stream is free.

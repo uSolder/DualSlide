@@ -21,6 +21,8 @@ seeds = [
     ("spr", ds.TYPE_SPRITE, 1, ds.build_sprite(9, 5, [[random.randrange(32) for _ in range(45)] for _ in range(2)], list(range(90, 122)), transparent=3)),
     ("spr", ds.TYPE_SPRITE, 1, ds.build_sprite(64, 64, [[random.randrange(19) for _ in range(4096)] for _ in range(8)], list(range(18)) + [0], ds.SPRITE_STANDARD_COLOURS, transparent=18)),
     ("spr", ds.TYPE_SPRITE, 1, ds.build_sprite(3, 2, [[random.randrange(20) for _ in range(6)]], list(range(20)), bits=5)),
+    # 61,440 bytes of pixels: past the 20,480-byte limit that 1.2 test builds had.
+    ("spr", ds.TYPE_SPRITE, 1, ds.build_sprite(128, 128, [[random.randrange(32) for _ in range(16384)] for _ in range(6)], list(range(32)), bits=5)),
     ("pcm", ds.TYPE_SAMPLE, 2, ds.build_sample(samples, ds.IMA_ADPCM)),
     ("pcm", ds.TYPE_SAMPLE, 2, ds.build_sample(samples[:513], ds.IMA_ADPCM, 8000)),
     ("pcm", ds.TYPE_SAMPLE, 2, ds.build_sample(samples[:50], ds.PCM16, 12000)),

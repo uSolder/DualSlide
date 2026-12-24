@@ -1,5 +1,5 @@
 /*
- * Font streaming test: the real asset library, font_stream.c, render.c and,
+ * Font streaming test: the real asset library, draw_stream.c, render.c and,
  * for the sound beside it, clip_stream.c and mixer.c, on a RAM drive.
  *
  * Every streamed font is checked against the same font data drawn from
@@ -7,7 +7,7 @@
  * draw what the reference draws or nothing; once its file has failed a check
  * it draws nothing at all, and its text keeps its width.
  */
-#include "font_stream.c"
+#include "draw_stream.c"
 #include "asset_library.h"
 #include "assets.h"
 #include "clip_stream.h"
@@ -218,13 +218,13 @@ static void TestWhichStream(void)
 {
     printf("which fonts stream\n");
     Fresh(false); CHECK(LoadGame());
-    CHECK(FontStream_IsStreamed(GetFont("test.font.big")));
-    CHECK(FontStream_IsStreamed(GetFont("test.font.huge")));
-    CHECK(FontStream_IsStreamed(GetFont("test.font.many")));
-    CHECK(!FontStream_IsStreamed(GetFont("test.font.small")));      /* Small: loaded */
-    CHECK(!FontStream_IsStreamed(GetFont("test.font.notlast")));    /* Bitmap before a table: loaded whole */
-    CHECK(GetFont("test.font.big")->bitmap == FontStream_NoBitmap());
-    CHECK(GetFont("test.font.small")->bitmap != FontStream_NoBitmap());
+    CHECK(DrawStream_IsStreamed(GetFont("test.font.big")));
+    CHECK(DrawStream_IsStreamed(GetFont("test.font.huge")));
+    CHECK(DrawStream_IsStreamed(GetFont("test.font.many")));
+    CHECK(DrawStream_IsStreamed(GetFont("test.font.small")));       /* Small fonts stream too */
+    CHECK(!DrawStream_IsStreamed(GetFont("test.font.notlast")));    /* Bitmap before a table: loaded whole */
+    CHECK(GetFont("test.font.big")->bitmap == DrawStream_NoData());
+    CHECK(GetFont("test.font.small")->bitmap == DrawStream_NoData());
     CHECK(Assets_GetSample("test.font.sound") != NULL && Assets_GetSample("test.font.sound")->Samples == NULL);
     Blob m = Load("MEMORY"); m.Data[m.Size] = 0; uint32_t Want = (uint32_t)atoi((char *)m.Data);
     printf("  dsformat.asset_memory() says %u B (the firmware's own figure is checked against it in stream/rule)\n", Want);
@@ -269,7 +269,7 @@ static void TestPixels(bool Fragment)
             if(d.Extra || d.Missing) { Bad++; printf("  %s glyphs from %u: %u extra, %u missing\n", Fonts[k].Id, First, d.Extra, d.Missing); }
         }
     }
-    printf("  %u pixels of text compared, %u drawing(s) differ; %u glyph reads from the drive\n", Drawn, Bad, FontStream_GetReadCount());
+    printf("  %u pixels of text compared, %u drawing(s) differ; %u glyph reads from the drive\n", Drawn, Bad, DrawStream_GetReadCount());
     CHECK(Bad == 0 && Drawn > 1000000);
 }
 
@@ -295,31 +295,31 @@ static void TestCache(void)
         }
         if(Line < 2) p = Utf8(p, '\n');
     }
-    uint32_t Before = FontStream_GetReadCount();
+    uint32_t Before = DrawStream_GetReadCount();
     Clear(); Both(Big, &BigR, Screen, 0, 0); Diff d1 = Compare();
-    uint32_t First = FontStream_GetReadCount() - Before;
+    uint32_t First = DrawStream_GetReadCount() - Before;
     Clear(); Both(Big, &BigR, Screen, 0, 0); Diff d2 = Compare();
-    uint32_t Second = FontStream_GetReadCount() - Before - First;
+    uint32_t Second = DrawStream_GetReadCount() - Before - First;
     printf("  full screen of BIG: %u glyphs, %u different, %u B of bitmaps; reads %u then %u\n", Glyphs, First, Bytes, First, Second);
     CHECK(d1.Extra == 0 && d1.Missing == 0 && d2.Extra == 0 && d2.Missing == 0);
-    CHECK(Bytes <= FONT_STREAM_CACHE_BYTES && Second == 0);
+    CHECK(Bytes <= DRAW_STREAM_CACHE_BYTES && Second == 0);
 
     /* The two largest glyphs there can be, side by side, again and again. */
-    Before = FontStream_GetReadCount();
+    Before = DrawStream_GetReadCount();
     for(int i = 0; i < 3; i++) { Clear(); Both(Huge, &HugeR, "A\xE2\x98\xBA" "B", -50, -20); d1 = Compare(); CHECK(d1.Extra == 0 && d1.Missing == 0); }
-    printf("  two 255 x 255 glyphs and a 200 x 180 one, three times: %u reads\n", FontStream_GetReadCount() - Before);
-    CHECK(FontStream_GetReadCount() - Before == 3);
+    printf("  two 255 x 255 glyphs and a 200 x 180 one, three times: %u reads\n", DrawStream_GetReadCount() - Before);
+    CHECK(DrawStream_GetReadCount() - Before == 3);
 
     /* Pressure: all of BIG (64 KB of bitmaps), then all 300 glyphs of MANY (more than the 192 records). */
     uint32_t Wrong = 0; static char Text[4096];
-    Before = FontStream_GetReadCount();
+    Before = DrawStream_GetReadCount();
     for(int Round = 0; Round < 3; Round++)
     {
         for(uint32_t g = 0; g < 95; g += 10) { GlyphText(&BigR, g, 10, Text); Clear(); Both(Big, &BigR, Text, 0, 100); d1 = Compare(); Wrong += d1.Extra + d1.Missing; }
         for(uint32_t g = 0; g < 300; g += 40) { GlyphText(&ManyR, g, 40, Text); Clear(); Both(Many, &ManyR, Text, 0, 100); d1 = Compare(); Wrong += d1.Extra + d1.Missing; }
         GlyphText(&ManyR, 0, 300, Text); Clear(); Both(Many, &ManyR, Text, 0, 0); d1 = Compare(); Wrong += d1.Extra + d1.Missing;
     }
-    printf("  under pressure: %u reads for 3 x (95 + 300 + 300) glyphs drawn, %u wrong pixels\n", FontStream_GetReadCount() - Before, Wrong);
+    printf("  under pressure: %u reads for 3 x (95 + 300 + 300) glyphs drawn, %u wrong pixels\n", DrawStream_GetReadCount() - Before, Wrong);
     CHECK(Wrong == 0);
 }
 
@@ -334,7 +334,7 @@ static void Changed(const char *What, int How)
     Clear(); Both(Big, &BigR, Line, 0, 0); Diff d = Compare(); CHECK(d.Extra == 0 && d.Missing == 0);
 
     FAT_FileTypeDef f; uint32_t e; FAT_DirectoryTypeDef Dir = AssetsDir(); uint8_t Block[DISK_BLOCK_SIZE];
-    uint32_t Base = FontStream_Fonts[0].Source.Watched.Base, Bitmap = FontStream_Fonts[0].Source.BitmapStart;
+    uint32_t Base = DrawStream_Assets[0].Source.Watched.Base, Bitmap = DrawStream_Assets[0].Source.Start;
     CHECK(FindIn("BIG.DSA", &f, &e));
     uint32_t Extra = 0, Drawings = 0, InkAfter = 0; bool Partial = false;
     switch(How)
@@ -387,7 +387,7 @@ static void TestTogether(void)
         const Font *Big = GetFont("test.font.big"), *Many = GetFont("test.font.many");
         Begin();
         CHECK(Mixer_PlaySound(0, Assets_GetSample("test.font.sound"), false));
-        uint32_t Wrong = 0, Frames = 0, Reads0 = FontStream_GetReadCount(); static char Text[1024];
+        uint32_t Wrong = 0, Frames = 0, Reads0 = DrawStream_GetReadCount(); static char Text[1024];
         bool FontGone = false;
         while(OutCount < SoundOnceCount + 24000)
         {
@@ -407,7 +407,7 @@ static void TestTogether(void)
         Heard h = Listen();
         const char *What[] = { "fragmented, nothing changes", "font file changes mid-way", "sound file changes mid-way" };
         printf("  %-30s %u frames, %u glyph reads; sound: %u of %u samples right, %u wrong, longest gap %u; font: %u wrong pixels\n",
-               What[Case], Frames, FontStream_GetReadCount() - Reads0, h.Matched, SoundOnceCount, h.Bad, h.LongestGap, Wrong);
+               What[Case], Frames, DrawStream_GetReadCount() - Reads0, h.Matched, SoundOnceCount, h.Bad, h.LongestGap, Wrong);
         CHECK(h.Bad == 0 && Wrong == 0);
         if(Case == 2) CHECK(h.Matched < SoundOnceCount);     /* It stopped at the change */
         else CHECK(h.Matched == SoundOnceCount && h.LongestGap == 0);
@@ -422,10 +422,10 @@ static void TestReload(void)
     const Font *Big = GetFont("test.font.big");
     Clear(); Both(Big, &BigR, "ABC", 0, 0);
     AssetLibrary_Unload();
-    CHECK(!FontStream_IsStreamed(Big) && FontStream_FontCount == 0);
+    CHECK(!DrawStream_IsStreamed(Big) && DrawStream_AssetCount == 0);
     CHECK(LoadGame());
     Big = GetFont("test.font.big");
-    CHECK(FontStream_IsStreamed(Big));
+    CHECK(DrawStream_IsStreamed(Big));
     Clear(); Both(Big, &BigR, "ABC xyz", 0, 0); Diff d = Compare();
     printf("  draws right after loading again: %d\n", d.Extra == 0 && d.Missing == 0);
     CHECK(d.Extra == 0 && d.Missing == 0);

@@ -404,10 +404,11 @@ bool AssetFile_ReadSpriteHeader(const void *Data, uint32_t Size, AssetFile_Sprit
         }
     }
 
-    /* At most 64 x 128 x 80 bytes before the limit check, so nothing overflows. */
+    /* At most 64 x 128 x 80 = 655,360 bytes, so nothing overflows. No other size limit: asset memory is the
+     * only one, and loading checks it. */
     PixelBytes = (uint32_t)Sprite->FrameCount * Sprite->Height * ((((uint32_t)Sprite->Width * Sprite->BitsPerPixel) + 7U) / 8U);
 
-    return (PixelBytes <= ASSET_FILE_SPRITE_MAX_PIXEL_BYTES) && ((Size - Sprite->PixelsOffset) == PixelBytes);
+    return (Size - Sprite->PixelsOffset) == PixelBytes;
 }
 
 bool AssetFile_IsVersionCompatible(const AssetFile_VersionTypeDef *Version, const AssetFile_VersionTypeDef *Required)
