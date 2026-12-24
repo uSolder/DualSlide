@@ -1,10 +1,11 @@
 {
-  "version": "1.1.0",
-  "tag": "v1.1.0",
+  "version": "1.2.1",
+  "update_from": "1.2.0",
+  "tag": "v1.2.1",
   "file": "DualSlideFirmware.bin",
-  "size": 125728,
-  "crc32": "94ed6ef1",
-  "sha256": "0c77d02f39ca25a4097a0072a9601310175731b4f43161c0767277d0a82de2d5",
-  "url": "https://raw.githubusercontent.com/uSolder/DualSlide/firmware/v1.1.0/DualSlideFirmware.bin",
-  "release": "https://github.com/uSolder/DualSlide/releases/tag/v1.1.0"
+  "size": 127136,
+  "crc32": "fa1ed988",
+  "sha256": "22d5d3cdf207d644d8fd5b7d2d15058d7fd1d6cb44d508e8bc9b50b369afaa95",
+  "url": "https://raw.githubusercontent.com/uSolder/DualSlide/firmware/v1.2.1/DualSlideFirmware.bin",
+  "release": "https://github.com/uSolder/DualSlide/releases/tag/v1.2.1"
 }
