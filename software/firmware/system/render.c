@@ -1159,9 +1159,10 @@ void Render_DrawText(Render_TargetTypeDef *Target, const Font *FontAsset, const 
 
 /*
  * These draw through Render_FillRect(), Render_DrawPolygon() and
- * Render_DrawText(), so they honour the clip rectangle. Round shapes are one
- * horizontal span per row. One-pixel lines clip themselves and write the
- * frame directly.
+ * Render_DrawText(), so they honour the clip rectangle. A filled circle is one
+ * column per X, one memset each, as the frame stores columns contiguously;
+ * the other round shapes are one horizontal span per row. One-pixel lines
+ * clip themselves and write the frame directly.
  */
 
 /* One horizontal span from Left to Right inclusive. */
@@ -1450,13 +1451,57 @@ void Render_FillRoundRect(Render_TargetTypeDef *Target, int16_t X, int16_t Y, ui
     }
 }
 
+/* One logical column at X from Top to Bottom inclusive: one memset, as the frame stores columns contiguously. */
+static void Render_Column(Render_TargetTypeDef *Target, int32_t X, int32_t Top, int32_t Bottom, Render_ColourIndexTypeDef Colour)
+{
+    Render_RectTypeDef Rect;
+
+    /* Render_FillRect clips to the screen; keep what it is given inside int16_t and uint16_t. */
+    Top = (Top < -1) ? -1 : Top;
+    Bottom = (Bottom > (int32_t)RENDER_HEIGHT) ? (int32_t)RENDER_HEIGHT : Bottom;
+
+    if((Bottom < Top) || (X < 0) || (X >= (int32_t)RENDER_WIDTH))
+    {
+        return;
+    }
+
+    Rect.X = (int16_t)X;
+    Rect.Y = (int16_t)Top;
+    Rect.Width = 1U;
+    Rect.Height = (uint16_t)((Bottom - Top) + 1);
+    Render_FillRect(Target, &Rect, Colour);
+}
+
+/*
+ * The same pixels as one span per row (pixel dx, dy is set when |dx| is at
+ * most the row's half-width), drawn as one column per dx instead. A row's
+ * half-width never grows as |dy| grows, so a column's half-height is the
+ * largest |dy| whose row reaches |dx|, found by walking dy down once.
+ */
 void Render_FillCircle(Render_TargetTypeDef *Target, int16_t CentreX, int16_t CentreY, uint16_t Radius, Render_ColourIndexTypeDef Colour)
 {
-    for(int32_t DeltaY = -(int32_t)Radius; DeltaY <= (int32_t)Radius; DeltaY++)
-    {
-        const int32_t Half = Render_CircleHalfWidth((float)Radius, DeltaY);
+    int32_t HalfHeight = (int32_t)Radius;
+    int32_t RowHalf = Render_CircleHalfWidth((float)Radius, HalfHeight);
 
-        Render_Span(Target, (int32_t)CentreX - Half, (int32_t)CentreX + Half, (int32_t)CentreY + DeltaY, Colour);
+    for(int32_t DeltaX = 0; DeltaX <= (int32_t)Radius; DeltaX++)
+    {
+        while((HalfHeight >= 0) && (RowHalf < DeltaX))
+        {
+            HalfHeight--;
+            RowHalf = (HalfHeight >= 0) ? Render_CircleHalfWidth((float)Radius, HalfHeight) : -1;
+        }
+
+        if(HalfHeight < 0)
+        {
+            break;
+        }
+
+        Render_Column(Target, (int32_t)CentreX + DeltaX, (int32_t)CentreY - HalfHeight, (int32_t)CentreY + HalfHeight, Colour);
+
+        if(DeltaX != 0)
+        {
+            Render_Column(Target, (int32_t)CentreX - DeltaX, (int32_t)CentreY - HalfHeight, (int32_t)CentreY + HalfHeight, Colour);
+        }
     }
 }
 

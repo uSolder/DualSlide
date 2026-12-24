@@ -122,12 +122,18 @@ def spritestream():
              + COMMON + FAT + [s for s in ASSETS if not s.endswith("draw_stream.c")])
     return run([exe], where)
 
+def circle():
+    where = folder("circle")
+    exe = cc(where, "test_circle", [os.path.join(HERE, "circle", "test_circle.c")] + fw("system/render.c"),
+             "-include", os.path.join(HERE, "circle", "count.h"))
+    return run([exe], where)
+
 def disk():
     where = folder("disk")
     exe = cc(where, "test_disk", [os.path.join(HERE, "disk", "test_disk.c"), os.path.join(F, "games", "disk.c")], f"-I{os.path.join(F, 'update')}")
     return run([exe], where)
 
-SUITES = {"fat": fat, "disk": disk, "bundle": bundle, "mixer": mixer, "assets": assets, "sprite": sprite, "stream": stream, "fontstream": fontstream, "spritestream": spritestream}
+SUITES = {"fat": fat, "disk": disk, "bundle": bundle, "mixer": mixer, "assets": assets, "sprite": sprite, "stream": stream, "fontstream": fontstream, "spritestream": spritestream, "circle": circle}
 
 def main():
     names = sys.argv[1:] or list(SUITES)
