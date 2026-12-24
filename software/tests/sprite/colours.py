@@ -6,7 +6,7 @@ import dsformat as d
 rng = random.Random(5); n = int(sys.argv[1])
 cases, lines = [], []
 for _ in range(n):
-    count = rng.choice([1, 2, 3, 8, 16, 18, 64, 256])
+    count = rng.choice([1, 2, 3, 8, 16, 18, 64, 128, 224, 256])
     if rng.random() < 0.3:
         base = rng.randrange(1 << 24); palette = [base ^ rng.choice([0, 1, 0x100, 0x10000, 0x010101]) for _ in range(count)]
     else:

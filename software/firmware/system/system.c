@@ -292,7 +292,7 @@ int System_Run(void)
         USBDrive_Process();
         USBStream_Process();
 
-        /* Long sounds keep playing, and what a computer wrote to streamed files is checked. */
+        /* Streamed sounds keep playing, and what a computer wrote to their files is checked. */
         AssetLibrary_Service();
 
         System_NoteRunningWell(FrameStartTimeMilliseconds);

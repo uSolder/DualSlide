@@ -27,7 +27,7 @@
  *
  *   Colours are palette numbers. An app without a palette of its own gets the
  *   standard palette, whose colours are named below (RENDER_RED and so on).
- *   An app can instead give its own list of up to 128 colours.
+ *   An app can instead give its own list of up to 224 colours.
  *
  * WRITING PIXELS YOURSELF
  *
@@ -189,9 +189,10 @@ typedef struct
  * holds FrameCount frames, each Height rows of RowBytes bytes, top row
  * first. A row is a stream of bits, lowest bit of each byte first: pixel x
  * is bits x * BitsPerPixel onwards, so at 5 bits a pixel may continue into
- * the next byte. Sprite
- * assets (Assets_GetSprite()) arrive like this, with their colours already
- * in the game's palette; a game can also make one in code.
+ * the next byte. A game can make one in code like this. Sprite assets
+ * (Assets_GetSprite()) arrive with their colours already in the game's
+ * palette, but their frames stay on the drive and their Pixels does not
+ * point at them.
  */
 typedef struct
 {

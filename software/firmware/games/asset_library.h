@@ -144,8 +144,8 @@ void AssetLibrary_MatchColours(const uint32_t *Palette, uint32_t Count);
 void AssetLibrary_Unload(void);
 
 /**
- * @brief Keep long sounds playing and check what a computer wrote to the files
- *        of streamed sounds and fonts. Call every frame, in the main loop.
+ * @brief Keep streamed sounds playing and check what a computer wrote to the
+ *        files of assets read from the drive. Call every frame, in the main loop.
  */
 void AssetLibrary_Service(void);
 

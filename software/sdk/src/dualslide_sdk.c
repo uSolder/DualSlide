@@ -322,6 +322,19 @@ bool Mixer_Stop(Mixer_ChannelTypeDef Channel)
     return DualSlide_API->Mixer->Stop(Channel);
 }
 
+/* Not in the API table: built from Mixer_Stop, one request per channel. */
+bool Mixer_StopApplicationChannels(void)
+{
+    bool Queued = true;
+
+    for(Mixer_ChannelTypeDef Channel = 0U; Channel < MIXER_APPLICATION_CHANNEL_COUNT; Channel++)
+    {
+        Queued = DualSlide_API->Mixer->Stop(Channel) && Queued;
+    }
+
+    return Queued;
+}
+
 bool Mixer_SetVolume(Mixer_ChannelTypeDef Channel, uint16_t Volume)
 {
     return DualSlide_API->Mixer->SetVolume(Channel, Volume);

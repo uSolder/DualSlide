@@ -324,8 +324,8 @@ def build_sprite(args):
         elif args.palette is not None:
             with open(args.palette, encoding="utf-8") as file:
                 entries = json.load(file)
-            if not isinstance(entries, list) or not 1 <= len(entries) <= 128:
-                fail("--palette must be a JSON list of 1 to 128 colours")
+            if not isinstance(entries, list) or not 1 <= len(entries) <= 224:
+                fail("--palette must be a JSON list of 1 to 224 colours")
             palette = []
             for entry in entries:
                 if not isinstance(entry, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", entry):

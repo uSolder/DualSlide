@@ -53,6 +53,10 @@ extern "C" {
 
 /**
  * @brief A font asset, ready for Render_DrawText() and the other text functions.
+ *
+ * Its glyphs are read from the drive as text is drawn; only its glyph table
+ * and metrics are in asset memory, so Render_TextWidth() never reads the
+ * drive. Its bitmap does not point at the pixels: don't read it yourself.
  */
 const Font *Assets_GetFont(const char *Identifier);
 
@@ -64,13 +68,9 @@ const Sound_TypeDef *Assets_GetSound(const char *Identifier);
 /**
  * @brief A sample asset (recorded sound), ready for Mixer_PlaySound().
  *
- * Its Encoding may be MIXER_ENCODING_IMA_ADPCM, which the mixer plays as it
- * is; read Samples yourself only when Encoding is MIXER_ENCODING_PCM16.
- * SampleRate is 24000, 12000 or 8000.
- *
- * A long ADPCM sample (more than 16,384 bytes of data; a game's first 16) is
- * not loaded: it plays from the drive and its Samples is NULL. It uses no
- * asset memory.
+ * Its Encoding is MIXER_ENCODING_PCM16 or MIXER_ENCODING_IMA_ADPCM, and its
+ * SampleRate 24000, 12000 or 8000. Every sample asset plays from the drive:
+ * it is not loaded, its Samples is NULL and it uses no asset memory.
  */
 const Mixer_SoundTypeDef *Assets_GetSample(const char *Identifier);
 
@@ -88,6 +88,10 @@ const void *Assets_GetData(const char *Identifier, uint32_t *Size);
  * @brief A sprite asset, ready for Render_DrawSprite(): a small picture for
  *        details, not for backgrounds. Its colours are the game's palette
  *        numbers.
+ *
+ * Its frames are read from the drive when they are drawn (never when off the
+ * screen); only its header and colours are in asset memory. Its Pixels does
+ * not point at the pixels: don't read it yourself.
  */
 const Render_SpriteTypeDef *Assets_GetSprite(const char *Identifier);
 

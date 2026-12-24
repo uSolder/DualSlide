@@ -40,8 +40,8 @@ extern "C" {
 /**
  * @brief First palette index reserved for application splash-screen content.
  *
- * Palette indexes 0 through 127 are reserved for application splash-screen
- * content. Palette indexes 128 through 255 are reserved for the launcher and
+ * Palette indexes 0 through 223 are reserved for application splash-screen
+ * content. Palette indexes 224 through 255 are reserved for the launcher and
  * shared system graphics.
  */
 #define APP_MANAGER_SPLASH_PALETTE_START_INDEX (0U)
@@ -49,7 +49,7 @@ extern "C" {
 /**
  * @brief Number of palette entries reserved for application splash screens.
  */
-#define APP_MANAGER_SPLASH_PALETTE_ENTRY_COUNT (128U)
+#define APP_MANAGER_SPLASH_PALETTE_ENTRY_COUNT (224U)
 
 /**
  * @brief Everything the app manager needs to know about an app.

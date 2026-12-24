@@ -33,8 +33,8 @@
 
 #define LAUNCHER_MAX_DELTA_TIME_MS              (60U)
 
-#define LAUNCHER_UI_PALETTE_START_INDEX         (128U)
-#define LAUNCHER_UI_PALETTE_ENTRY_COUNT         (128U)
+#define LAUNCHER_UI_PALETTE_START_INDEX         (APP_MANAGER_SPLASH_PALETTE_START_INDEX + APP_MANAGER_SPLASH_PALETTE_ENTRY_COUNT)
+#define LAUNCHER_UI_PALETTE_ENTRY_COUNT         (256U - LAUNCHER_UI_PALETTE_START_INDEX)
 
 #define LAUNCHER_WHITE_END_MS                   (1000U)
 /* Palette changes occur only while the closing CRT shutters cover the preview. */
@@ -561,7 +561,7 @@ static bool Launcher_SetSplashPalette(uint16_t ApplicationIndex)
         return false;
     }
 
-    if(!Display_SetPalette(0U, &Launcher_Palette[0U], 128U))
+    if(!Display_SetPalette(APP_MANAGER_SPLASH_PALETTE_START_INDEX, &Launcher_Palette[APP_MANAGER_SPLASH_PALETTE_START_INDEX], APP_MANAGER_SPLASH_PALETTE_ENTRY_COUNT))
     {
         return false;
     }
