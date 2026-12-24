@@ -128,12 +128,17 @@ def circle():
              "-include", os.path.join(HERE, "circle", "count.h"))
     return run([exe], where)
 
+def audio():
+    where = folder("audio")
+    exe = cc(where, "test_audio", [os.path.join(HERE, "audio", "test_audio.c")] + fw("system/audio.c"), "-lm")
+    return run([exe], where)
+
 def disk():
     where = folder("disk")
     exe = cc(where, "test_disk", [os.path.join(HERE, "disk", "test_disk.c"), os.path.join(F, "games", "disk.c")], f"-I{os.path.join(F, 'update')}")
     return run([exe], where)
 
-SUITES = {"fat": fat, "disk": disk, "bundle": bundle, "mixer": mixer, "assets": assets, "sprite": sprite, "stream": stream, "fontstream": fontstream, "spritestream": spritestream, "circle": circle}
+SUITES = {"fat": fat, "disk": disk, "bundle": bundle, "mixer": mixer, "assets": assets, "sprite": sprite, "stream": stream, "fontstream": fontstream, "spritestream": spritestream, "circle": circle, "audio": audio}
 
 def main():
     names = sys.argv[1:] or list(SUITES)
