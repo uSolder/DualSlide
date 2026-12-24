@@ -1,0 +1,11 @@
+{
+  "version": "1.2.3",
+  "update_from": "1.2.0",
+  "tag": "v1.2.3",
+  "file": "DualSlideFirmware.bin",
+  "size": 131712,
+  "crc32": "990e6f87",
+  "sha256": "9e36b8415f8df6c3e6dad9c6342b2a7a5f5d6c148a05de688a40fe21c768456e",
+  "url": "https://raw.githubusercontent.com/uSolder/DualSlide/firmware/v1.2.3/DualSlideFirmware.bin",
+  "release": "https://github.com/uSolder/DualSlide/releases/tag/v1.2.3"
+}
