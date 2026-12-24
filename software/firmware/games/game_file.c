@@ -380,12 +380,12 @@ void GameFile_DescribeProblem(GameFile_ResultTypeDef Result, const GameFile_Summ
 
         case GAME_FILE_INSTALL_WAITING:
             (void)Render_FormatText(Title, GAME_FILE_MESSAGE_SIZE, "Almost ready");
-            (void)Render_FormatText(Detail, GAME_FILE_MESSAGE_SIZE, "Eject the DUALSLIDE drive or unplug the DualSlide to finish installing %s.", Name);
+            (void)Render_FormatText(Detail, GAME_FILE_MESSAGE_SIZE, "%s finishes installing a few seconds after the computer stops copying.", Name);
             break;
 
         case GAME_FILE_INSTALL_NO_ROOM:
             (void)Render_FormatText(Title, GAME_FILE_MESSAGE_SIZE, "Drive full");
-            (void)Render_FormatText(Detail, GAME_FILE_MESSAGE_SIZE, "There isn't room to finish installing %s. Delete something from the DUALSLIDE drive, then eject it or unplug the DualSlide.", Name);
+            (void)Render_FormatText(Detail, GAME_FILE_MESSAGE_SIZE, "There isn't room to finish installing %s. Delete something from the DUALSLIDE drive and it will try again.", Name);
             break;
 
         case GAME_FILE_ASSET_PROBLEM:

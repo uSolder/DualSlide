@@ -582,6 +582,84 @@ bool BundleInstall_IsWaiting(const FAT_FileTypeDef *File, uint32_t FileSize)
            (Bundle.BundleSize == (File->Size - FileSize));
 }
 
+/* Whether one game file is whole, and whether it carries a bundle to install. */
+static bool BundleInstall_IsWhole(const FAT_FileTypeDef *Game, bool *HasBundle)
+{
+    GameFile_SummaryTypeDef Summary;
+    GameFile_BundleTypeDef Bundle;
+    const uint32_t StartSize = (Game->Size < sizeof(BundleInstall_Buffer)) ? Game->Size : sizeof(BundleInstall_Buffer);
+    uint32_t Crc;
+
+    *HasBundle = false;
+
+    if(!FAT_Read(Game, 0U, BundleInstall_Buffer, StartSize) ||
+       (GameFile_ReadSummary(BundleInstall_Buffer, StartSize, &Summary) != GAME_FILE_OK) ||
+       (Game->Size < Summary.Header.FileSize) ||
+       !BundleInstall_Crc(Game, BUNDLE_INSTALL_CRC_START, Summary.Header.FileSize, &Crc) || (Crc != Summary.Header.FileCRC))
+    {
+        return false;
+    }
+
+    if(Game->Size == Summary.Header.FileSize)
+    {
+        return true;
+    }
+
+    /* Anything after the game must be a whole bundle, every asset in it sound. */
+    if(!BundleInstall_IsWaiting(Game, Summary.Header.FileSize) ||
+       !FAT_Read(Game, Summary.Header.FileSize, &Bundle, sizeof(Bundle)) ||
+       (Bundle.Count == 0U) || (Bundle.Count > GAME_FILE_MAX_BUNDLED_ASSETS))
+    {
+        return false;
+    }
+
+    for(uint32_t Index = 0U; Index < Bundle.Count; Index++)
+    {
+        GameFile_FileEntryTypeDef Entry;
+        AssetFile_SummaryTypeDef Asset;
+        const uint32_t TableEntry = Summary.Header.FileSize + sizeof(Bundle) + (Index * sizeof(Entry));
+
+        if(!FAT_Read(Game, TableEntry, &Entry, sizeof(Entry)) ||
+           !BundleInstall_Fits(Entry.Offset, Entry.Size, Bundle.BundleSize) ||
+           !BundleInstall_CheckAsset(Game, Summary.Header.FileSize + Entry.Offset, Entry.Size, &Asset))
+        {
+            return false;
+        }
+    }
+
+    *HasBundle = true;
+    return true;
+}
+
+BundleInstall_SurveyTypeDef BundleInstall_Survey(void)
+{
+    BundleInstall_SurveyTypeDef Survey = { false, false };
+    FAT_FileTypeDef Game;
+    uint32_t Position = 0U;
+
+    while(FAT_NextFile(&Position, &Game))
+    {
+        bool HasBundle;
+
+        if(((Game.Attributes & (FAT_READER_ATTRIBUTE_HIDDEN | FAT_READER_ATTRIBUTE_SYSTEM)) != 0U) ||
+           !BundleInstall_IsAssetName(Game.Name, GAME_FILE_EXTENSION))
+        {
+            continue;
+        }
+
+        if(BundleInstall_IsWhole(&Game, &HasBundle))
+        {
+            Survey.Ready = Survey.Ready || HasBundle;
+        }
+        else
+        {
+            Survey.Incomplete = true;
+        }
+    }
+
+    return Survey;
+}
+
 bool BundleInstall_LacksRoom(const FAT_FileTypeDef *File)
 {
     for(uint32_t Index = 0U; Index < BundleInstall_NoRoomCount; Index++)

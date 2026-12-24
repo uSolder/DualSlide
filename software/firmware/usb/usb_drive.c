@@ -27,6 +27,15 @@ _Static_assert(USB_MSC_BLOCK_SIZE == DISK_BLOCK_SIZE, "USB and disk block sizes 
 /* The host counts as finished once it has written nothing for this long. */
 #define USB_DRIVE_QUIET_MILLISECONDS        (1000U)
 
+/*
+ * Bundles are installed with the computer still attached once it has written
+ * nothing for this long and every game file is whole; or, if one stays
+ * incomplete, once it has written nothing for the longer time, as that copy
+ * was abandoned.
+ */
+#define USB_DRIVE_INSTALL_QUIET_MILLISECONDS        (3000U)
+#define USB_DRIVE_ABANDONED_QUIET_MILLISECONDS      (30000U)
+
 /* Off the bus for this long, so the computer sees the drive go and come back. */
 #define USB_DRIVE_RECONNECT_MILLISECONDS    (100U)
 
@@ -48,6 +57,10 @@ static bool USBDrive_InstallDue;
 static bool USBDrive_GameRunning;
 static bool USBDrive_Reconnecting;
 static uint32_t USBDrive_DisconnectMilliseconds;
+
+/* The game files as found once the computer went quiet; looked at again after its next write. */
+static bool USBDrive_Surveyed;
+static BundleInstall_SurveyTypeDef USBDrive_Survey;
 
 /* -------------------------------------------------------------------------- */
 /* Medium                                                                     */
@@ -75,6 +88,7 @@ static bool USBDrive_Write(void *Context, uint32_t Block, const uint8_t *Data, u
     USBDrive_FirmwareCheckDue = true;
     USBDrive_FirmwareCheckedQuiet = false;
     USBDrive_InstallDue = true;
+    USBDrive_Surveyed = false;
     DriveInfo_NoteWrite(Block, Count);
 
     return Disk_Write(Block, Data, Count);
@@ -155,6 +169,7 @@ bool USBDrive_Init(bool WithDisk)
     USBDrive_FirmwareCheckedQuiet = false;
     USBDrive_InstallDue = false;
     USBDrive_Reconnecting = false;
+    USBDrive_Surveyed = false;
 
     /* Left out after starts that kept failing (board.h): the disk is not even read. */
     if(!WithDisk)
@@ -199,10 +214,53 @@ bool USBDrive_EraseUnreadable(void)
     return USBDrive_Start();
 }
 
+/* Off the bus, so the computer lets go of the drive; USBDrive_ProcessInstall() brings it back. */
+static void USBDrive_Disconnect(void)
+{
+    USBComposite_Deinit();
+    USBDrive_Shared = false;
+    USBDrive_Reconnecting = true;
+    USBDrive_DisconnectMilliseconds = SystemTime_GetMilliseconds();
+}
+
+/*
+ * With the computer still attached, nothing is changed under it: its view of
+ * the drive would no longer match. So once it has gone quiet and every game
+ * file is whole, and only if a bundle is waiting, the drive leaves the bus,
+ * the bundles install, and the drive comes back, read afresh. A pause alone
+ * is not enough, as the computer may still be copying, and a file still
+ * short or with data to come holds everything back (bundle_install.h).
+ */
+static bool USBDrive_ReadyWhileAttached(void)
+{
+    const uint32_t Quiet = (uint32_t)(SystemTime_GetMilliseconds() - USBDrive_LastWriteMilliseconds);
+
+    if(Quiet < USB_DRIVE_INSTALL_QUIET_MILLISECONDS)
+    {
+        return false;
+    }
+
+    if(!USBDrive_Surveyed)
+    {
+        USBDrive_Survey = BundleInstall_Survey();
+        USBDrive_Surveyed = true;
+    }
+
+    /* Nothing to install: leave the drive alone until the computer writes again. */
+    if(!USBDrive_Survey.Ready)
+    {
+        USBDrive_InstallDue = false;
+        return false;
+    }
+
+    return !USBDrive_Survey.Incomplete || (Quiet >= USB_DRIVE_ABANDONED_QUIET_MILLISECONDS);
+}
+
 /*
  * Installs the bundles in game files once the computer has finished with the
- * drive (docs/file-formats.md, section 9). Never on a pause alone, as the
- * computer may still be writing, and never under a running game.
+ * drive (docs/file-formats.md, section 9): it ejected it, it is unplugged, or
+ * it is still attached but done (USBDrive_ReadyWhileAttached()). Never under
+ * a running game, which may be reading its assets from the drive.
  */
 static void USBDrive_ProcessInstall(void)
 {
@@ -224,10 +282,16 @@ static void USBDrive_ProcessInstall(void)
     }
 
     const bool Ejected = USBMSC_IsEjected();
+    const bool Attached = !Ejected && USBMSC_IsConfigured();
 
-    if(!Ejected && USBMSC_IsConfigured())
+    if(Attached)
     {
-        return;
+        if(!USBDrive_ReadyWhileAttached())
+        {
+            return;
+        }
+
+        USBDrive_Disconnect();
     }
 
     USBDrive_InstallDue = false;
@@ -242,10 +306,7 @@ static void USBDrive_ProcessInstall(void)
 
     if(Ejected && USBMSC_IsConfigured())
     {
-        USBComposite_Deinit();
-        USBDrive_Shared = false;
-        USBDrive_Reconnecting = true;
-        USBDrive_DisconnectMilliseconds = SystemTime_GetMilliseconds();
+        USBDrive_Disconnect();
     }
 }
 
@@ -265,7 +326,8 @@ void USBDrive_Process(void)
      */
     if(USBDrive_FirmwareCheckDue)
     {
-        const bool HostFinished = USBMSC_IsEjected() || !USBMSC_IsConfigured();
+        /* Off the bus for an install (USBDrive_Disconnect()) doesn't count: the computer may come back to it. */
+        const bool HostFinished = (USBMSC_IsEjected() || !USBMSC_IsConfigured()) && !USBDrive_Reconnecting;
         const bool Quiet = (uint32_t)(SystemTime_GetMilliseconds() - USBDrive_LastWriteMilliseconds) >= USB_DRIVE_QUIET_MILLISECONDS;
 
         if(HostFinished || (Quiet && !USBDrive_FirmwareCheckedQuiet))

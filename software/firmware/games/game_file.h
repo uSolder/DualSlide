@@ -273,7 +273,7 @@ typedef enum
     GAME_FILE_TOO_LARGE,                    /* Needs more memory than this DualSlide has */
     GAME_FILE_REFUSED,                      /* Loaded, but the game declined to run */
     GAME_FILE_ASSET_PROBLEM,                /* An asset it needs is missing or unusable (asset_library.h says which) */
-    GAME_FILE_INSTALL_WAITING,              /* Its bundle is waiting for the drive to be ejected or unplugged */
+    GAME_FILE_INSTALL_WAITING,              /* Its bundle installs once the computer has finished copying (usb_drive.h) */
     GAME_FILE_INSTALL_NO_ROOM               /* Its bundle could not be installed for want of room */
 } GameFile_ResultTypeDef;
 

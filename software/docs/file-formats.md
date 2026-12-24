@@ -406,13 +406,16 @@ That sample game's code is a placeholder. It shows the layout only and does not 
 
 ## 9. How the firmware installs a bundle
 
-The firmware installs only when the computer has finished with the drive:
+The firmware installs only when the computer has finished with the drive. Nobody needs to eject, unplug or restart:
 
 - at startup;
 - when the drive is ejected;
-- when USB is disconnected while the DualSlide is on, running from its battery. If a game is running at that moment, the firmware installs as soon as the game closes, before the game list is shown again. When the DualSlide is off, unplugging it cuts its power, so the install happens at the next startup.
+- when USB is disconnected while the DualSlide is on, running from its battery. When the DualSlide is off, unplugging it cuts its power, so the install happens at the next startup;
+- with the computer still attached, once it has written nothing for 3 seconds and every `.dsg` in the root folder is whole. A `.dsg` is whole when its size is at least FileSize, the game's CRC is right, and anything after FileSize is a bundle whose size matches the rest of the file and whose every asset passes its own checks. A computer that is still copying leaves the file short, or the right size with data still to come, and fails these checks. If a `.dsg` stays incomplete, the firmware waits until the computer has written nothing for 30 seconds, treats that copy as abandoned, and installs the others. It does this only when some bundle is waiting; otherwise the drive is left alone.
 
-It never installs on the quiet-for-a-second trigger that FIRMWARE.BIN uses, because a computer that is still copying may not have finished writing the file.
+If a game is running, the install waits until it closes, before the game list is shown again: the game may be reading its assets from the drive.
+
+The firmware never changes the drive while a computer holds it. With the computer attached, it first disconnects USB, then installs, then reconnects (step 4), so the computer reads the drive afresh. On Windows the drive's window closes and the drive comes back. A Mac shows "Disk Not Ejected Properly". A computer that caches writes for longer than 3 seconds (Windows set to "Better performance", or some Mac and Linux setups) could lose writes it has not yet sent; Windows' default, quick removal, sends them straight away.
 
 For each `.dsg` in the root folder that has a valid bundle:
 
@@ -429,7 +432,7 @@ Only a game whose own CRC is right is considered; a damaged game is left as it i
 
    An asset that is skipped because a copy at the same or a newer version is already there is not written again. Copies older than the bundled version are still deleted, as in step 2.4. This tidies up after power lost between steps 2.3 and 2.4. Installing therefore never leaves a second copy of an identifier and major version.
 3. **Truncate.** The firmware first writes FileSize into the game's directory entry, and only then frees the clusters past FileSize. The game is now byte for byte the game without its bundle.
-4. **Hand the drive back.** After an eject, the firmware disconnects USB briefly and reconnects, so the computer reads the directory again rather than its old copy. At startup and after an unplug no reconnect is needed, because no computer holds the drive.
+4. **Hand the drive back.** After an eject, or after an install with the computer attached (which disconnected USB first), the firmware reconnects USB after a brief pause, so the computer reads the directory again rather than its old copy. At startup and after an unplug no reconnect is needed, because no computer holds the drive.
 
 If power fails, the next startup completes the work as follows:
 
@@ -438,9 +441,9 @@ If power fails, the next startup completes the work as follows:
 - If the FAT copies differ, because power was lost while the firmware was copying the first FAT over the others, the first is copied over them again.
 - A bundle that is still there is simply installed again. Assets already installed are skipped as equal versions.
 
-Every state on the way is a valid drive. The worst case is a bundle that stays until the next eject, unplug or startup.
+Every state on the way is a valid drive. The worst case is a bundle that stays until the computer next goes quiet, or the next eject, unplug or startup.
 
-A bundle waits only while the drive is connected and has not been ejected. The game's tile then shows "Eject the DUALSLIDE drive or unplug the DualSlide to finish installing <game>."
+While a bundle waits, the game's tile shows "<game> finishes installing a few seconds after the computer stops copying."
 
 ## 10. Messages
 
@@ -450,8 +453,8 @@ The firmware names games and assets by their plain names (INFO Name and DEPS Nam
 |---|---|
 | A shared asset is missing | Asset needed / "Neon Rail needs System Font 16, which isn't on this DualSlide. Copy Neon Rail onto it again from dualslide.usolder.com." |
 | A shared asset is damaged or too old | Asset needed / the same text as when it is missing |
-| The bundle is waiting | Almost ready / "Eject the DUALSLIDE drive or unplug the DualSlide to finish installing Neon Rail." |
-| The drive is full | Drive full / "There isn't room to finish installing Neon Rail. Delete something from the DUALSLIDE drive, then eject it or unplug the DualSlide." |
+| The bundle is waiting | Almost ready / "Neon Rail finishes installing a few seconds after the computer stops copying." |
+| The drive is full | Drive full / "There isn't room to finish installing Neon Rail. Delete something from the DUALSLIDE drive and it will try again." |
 | A private asset is damaged | Damaged game / "Copy Neon Rail onto this DualSlide again from dualslide.usolder.com." |
 | The assets need more memory than there is | Too large / as today, with the number of bytes |
 
@@ -566,7 +569,8 @@ Nothing needs extra room while loading. The read-ahead buffers and the glyph and
 ## 16. For the website
 
 - **Room.** Installing needs space for the bundled `.dsg` and for the new assets at the same time, and only then gives the bundle's space back. Before copying a game, check that `free_bytes` in DSINFO.TXT is at least the peak: the bundled `.dsg`, plus every bundled asset that is not already installed at the same or a newer version, plus one cluster if there is no ASSETS folder yet. Round each file up to whole 512-byte clusters. Older copies that installation replaces are deleted only after the new copy is checked, so they don't count towards free space. After installation, the drive uses the `.dsg` without its bundle plus the new assets, minus the older copies deleted.
-- Offer each game as its bundled `.dsg`. Copying that one file onto the drive and ejecting it installs everything the game needs. There is nothing else to copy.
+- Offer each game as its bundled `.dsg`. Copying that one file onto the drive installs everything the game needs, a few seconds after the copy ends, with no eject. There is nothing else to copy.
+- The page can avoid the USB disconnect that installing causes: write each shared asset the game needs into `ASSETS` itself (unless an equal or newer version is there), with the firmware's name for it (section 9, step 2), then write the game's first FileSize bytes only. A game with no bundle appears about a second after the last write, and nothing is disconnected. Write the assets before the game.
 - To show what a game needs, read its DEPS Names. To show what is installed, read the Info Names of the files in `ASSETS`.
 - Firmware 1.1 shows "needs newer firmware" for every format 2 game. Before copying a game, check `firmware=` in DSINFO.TXT (web-integration.md, section 7), and offer the firmware update first if it is below 1.2.0.
 - Replacing or deleting an asset file while a game is running stops any sound playing from it (section 6.5), and its fonts and sprites are no longer drawn (sections 3.4 and 4.4). Copy files while no game is running, or expect the game to need a restart.

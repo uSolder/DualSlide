@@ -175,6 +175,59 @@ static void TestDamaged(void)
     Clean("damaged");
 }
 
+/* The survey reads only, finds bundles waiting, and calls every partial copy incomplete. */
+static uint8_t Partial[300000];
+static void Survey(const char *What, int Ready, int Incomplete)
+{
+    memcpy(Image0, RamDisk, sizeof(RamDisk));
+    BundleInstall_SurveyTypeDef s = BundleInstall_Survey();
+    CHECK(memcmp(Image0, RamDisk, sizeof(RamDisk)) == 0);
+    if((s.Ready != Ready) || (s.Incomplete != Incomplete)) { printf("FAIL survey %s: ready %d incomplete %d\n", What, s.Ready, s.Incomplete); Failures++; }
+}
+static void TestSurvey(void)
+{
+    const uint32_t Game = FileSizeOf(G1);
+    uint32_t Steps = 0, Wrong = 0;
+
+    Fresh(); Survey("empty drive", 0, 0);
+    Put(&Root, "G1.DSG", G1); Survey("whole bundled game", 1, 0);
+
+    /* A copy at every length short of whole, as a computer leaves it while writing. */
+    for(uint32_t Size = 0; Size < G1.Size; Size += 97)
+    {
+        Fresh(); Put(&Root, "G1.DSG", (Blob){ G1.Data, Size }); Steps++;
+        BundleInstall_SurveyTypeDef s = BundleInstall_Survey();
+        Wrong += !s.Incomplete || s.Ready;
+    }
+
+    /* The full size set first, the data still to come: any 512-byte run still zero. */
+    for(uint32_t Hole = 0; Hole < G1.Size; Hole += 512)
+    {
+        memcpy(Partial, G1.Data, G1.Size);
+        memset(Partial + Hole, 0, ((G1.Size - Hole) < 512) ? (G1.Size - Hole) : 512);
+        if(!memcmp(Partial, G1.Data, G1.Size)) continue;
+        Fresh(); Put(&Root, "G1.DSG", (Blob){ Partial, G1.Size }); Steps++;
+        BundleInstall_SurveyTypeDef s = BundleInstall_Survey();
+        Wrong += !s.Incomplete || s.Ready;
+    }
+    printf("survey: %u partial copies, %u not seen as incomplete\n", Steps, Wrong);
+    CHECK(Wrong == 0);
+
+    /* A whole game beside a copy still going: ready, but held back. */
+    Fresh(); Put(&Root, "G1.DSG", G1); Put(&Root, "G3.DSG", (Blob){ G3.Data, G3.Size / 2 }); Survey("whole and partial", 1, 1);
+
+    /* A damaged asset in the bundle counts as not whole. */
+    Fresh(); Put(&Root, "GBAD.DSG", GBAD); Survey("damaged bundle", 0, 1);
+
+    /* Installed, the game has no bundle: nothing to do. So too a game copied without one. */
+    Fresh(); Put(&Root, "G1.DSG", G1); CHECK(Start()); Survey("after install", 0, 0);
+    Fresh(); Put(&Root, "G1.DSG", (Blob){ G1.Data, Game }); Survey("game without bundle", 0, 0);
+
+    /* Other files don't count. */
+    Fresh(); Put(&Root, "NOTES.TXT", (Blob){ G1.Data, 100 }); Survey("other file", 0, 0);
+    Clean("survey");
+}
+
 /* Full drive: one cluster short installs nothing; exactly enough installs. */
 static void TestFull(void)
 {
@@ -348,7 +401,7 @@ int main(void)
     GEM10 = Load("GEM10.DSA"); GEM11 = Load("GEM11.DSA"); FONT20 = Load("FONT20.DSA"); BOLD28 = Load("BOLD28.DSA");
     CrcName("dualslide.system.font-20", NFont); CrcName("dualslide.system.font-bold-28", NBold); CrcName("dualslide.test.gem", NGem);
     printf("names: %s %s %s\n", NFont, NBold, NGem);
-    TestFresh(); TestShared(); TestWebsiteNames(); TestDamaged(); TestFull(); TestUnflushed(); TestInterruptions(); TestDoubleCuts();
+    TestSurvey(); TestFresh(); TestShared(); TestWebsiteNames(); TestDamaged(); TestFull(); TestUnflushed(); TestInterruptions(); TestDoubleCuts();
     printf(Failures ? "%d FAILURES\n" : "all bundle install tests passed\n", Failures);
     return Failures != 0;
 }

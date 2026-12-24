@@ -93,8 +93,11 @@ page is told about that DualSlide every time it's plugged in, with no prompt:
 - On page load, `navigator.usb.getDevices()` lists approved DualSlides that are
   already plugged in.
 - The `connect` event fires when one is plugged in, or comes back after an
-  update.
-- The `disconnect` event fires when it's unplugged or restarts.
+  update or an install.
+- The `disconnect` event fires when it's unplugged or restarts, and for a
+  moment while it installs a game copied with its bundle (file-formats.md,
+  section 9): USB goes and comes back about a second later. Reconnect on
+  `connect` as after an update.
 
 **The firmware version is readable without opening the device.** It's the USB
 device version, which WebUSB gives on the `USBDevice` object straight away, even
@@ -414,7 +417,7 @@ async function uploadAssets(files /* File[] from an <input type=file> or a downl
     const out = await assets.getFileHandle(file.name.toUpperCase(), { create: true });
     const w = await out.createWritable(); await w.write(bytes); await w.close();
   }
-  // Tell the user to eject the drive (or wait a second) before starting the game.
+  // The DualSlide sees the new files about a second after the last write; no eject needed.
 }
 ```
 

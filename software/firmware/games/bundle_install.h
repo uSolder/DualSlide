@@ -42,6 +42,24 @@ bool BundleInstall_Recover(void);
  */
 bool BundleInstall_Run(void);
 
+/** What BundleInstall_Survey() found among the game files. */
+typedef struct
+{
+    bool Ready;                             /* A whole game carries a whole bundle to install */
+    bool Incomplete;                        /* A game file isn't whole yet: still being copied, or abandoned */
+} BundleInstall_SurveyTypeDef;
+
+/**
+ * @brief Look over every game file without changing anything.
+ *
+ * A game file is whole when its game checks out (its size and CRC) and so
+ * does every asset in its bundle, if it has one. A computer that is still
+ * copying leaves the file short, or the right size with data still to come,
+ * and either fails these checks. Safe to call with a computer using the
+ * drive: it only reads.
+ */
+BundleInstall_SurveyTypeDef BundleInstall_Survey(void);
+
 /**
  * @brief Whether a game file carries a bundle still to install.
  *

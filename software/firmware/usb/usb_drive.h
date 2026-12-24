@@ -52,6 +52,11 @@ void USBDrive_Process(void);
 /**
  * @brief Say whether a game is running. Bundled assets are installed only
  *        while none is (bundle_install.h).
+ *
+ * They install by themselves: once the computer ejects the drive or is
+ * unplugged, or, still attached, once it has written nothing for 3 s and
+ * every game file is whole. Then the drive leaves the bus for the install
+ * and comes back, so the computer reads it afresh.
  */
 void USBDrive_SetGameRunning(bool Running);
 
